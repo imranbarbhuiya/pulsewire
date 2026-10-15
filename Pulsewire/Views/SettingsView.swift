@@ -1,139 +1,76 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var settings = AppSettings.shared
-    @EnvironmentObject var healthManager: HealthKitManager
-    @EnvironmentObject var syncManager: SyncManager
-    
-    @State private var webhookURL: String = ""
-    @State private var authToken: String = ""
-    @State private var showingTestAlert = false
-    @State private var testResult: Result<Void, Error>?
-    
+    @State private var settings = AppSettings.shared
+    @State private var sync = SyncManager.shared
+    @State private var webhook = ""
+    @State private var token = ""
+    @State private var message: String?
+    @State private var testing = false
+    @State private var feedback = 0
+
     var body: some View {
-        NavigationStack {
-            Form {
-                webhookSection
-                metricsSection
-                testSection
-                aboutSection
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") {
-                        dismiss()
-                    }
+        Form {
+            Section {
+                TextField("HTTPS Webhook URL", text: $webhook)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Webhook URL")
+                SecureField("Optional Auth Token", text: $token)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Webhook authentication token")
+                Button("Save Connection", systemImage: "checkmark") {
+                    do {
+                        let value = webhook.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if token.isEmpty { try KeychainHelper.shared.delete(key: "authToken") }
+                        else { try KeychainHelper.shared.store(key: "authToken", value: token) }
+                        settings.webhookURL = value
+                        message = settings.isConfigured ? "Connection saved." : "Enter a valid HTTPS URL with a hostname."
+                    } catch { message = error.localizedDescription }
                 }
+            } header: {
+                Text("Connection")
+            } footer: {
+                Text("Your token stays in the Keychain and is sent as X-Pulsewire-Token. Changing the destination re-reads any unsent batch; previously delivered history is not resent.")
             }
-            .onAppear {
-                webhookURL = settings.webhookURL
-                authToken = settings.authToken ?? ""
-            }
-            .alert("Test Result", isPresented: $showingTestAlert) {
-                Button("OK") { testResult = nil }
-            } message: {
-                if let result = testResult {
-                    switch result {
-                    case .success:
-                        Text("Test payload sent successfully!")
-                    case .failure(let error):
-                        Text("Test failed: \(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-    }
-    
-    private var webhookSection: some View {
-        Section {
-            TextField("https://example.com/webhook", text: $webhookURL)
-                .textContentType(.URL)
-                .keyboardType(.URL)
-                .autocapitalization(.none)
-                .onChange(of: webhookURL) { _, newValue in
-                    settings.webhookURL = newValue
-                }
-            
-            SecureField("Optional Auth Token", text: $authToken)
-                .textContentType(.password)
-                .onChange(of: authToken) { _, newValue in
-                    settings.authToken = newValue.isEmpty ? nil : newValue
-                }
-        } header: {
-            Text("Webhook Configuration")
-        } footer: {
-            Text("Data will be sent via HTTPS POST to this URL. The auth token, if provided, will be sent as the X-Pulsewire-Token header.")
-        }
-    }
-    
-    private var metricsSection: some View {
-        Section {
-            ForEach(HealthMetric.allCases) { metric in
-                Toggle(isOn: Binding(
-                    get: { settings.enabledMetrics.contains(metric.rawValue) },
-                    set: { enabled in
-                        if enabled {
-                            settings.enabledMetrics.insert(metric.rawValue)
-                            Task {
-                                await healthManager.requestAuthorization(for: [metric])
-                            }
-                        } else {
-                            settings.enabledMetrics.remove(metric.rawValue)
-                            healthManager.disableBackgroundDelivery(for: metric)
+            .disabled(sync.isSyncing || testing)
+
+            Section {
+                Button {
+                    testing = true
+                    Task {
+                        defer { testing = false }
+                        do {
+                            try await sync.sendTestPayload()
+                            message = "Test payload delivered. No Health data was read."
+                            feedback += 1
+                        } catch {
+                            message = error.localizedDescription
+                            feedback -= 1
                         }
                     }
-                )) {
-                    Label(metric.rawValue, systemImage: metric.sfSymbol)
+                } label: {
+                    if testing { ProgressView("Sending Test…") }
+                    else { Label("Send Test Payload", systemImage: "paperplane") }
                 }
+                .disabled(!settings.isConfigured || testing || sync.isSyncing)
+            } footer: {
+                Text("Uses the saved connection to send a clearly marked, synthetic step sample.")
             }
-        } header: {
-            Text("Health Metrics")
-        } footer: {
-            Text("Enable the metrics you want to sync. Pulsewire will request read-only access to these data types.")
         }
-    }
-    
-    private var testSection: some View {
-        Section {
-            Button {
-                Task {
-                    do {
-                        try await syncManager.sendTestPayload()
-                        testResult = .success(())
-                    } catch {
-                        testResult = .failure(error)
-                    }
-                    showingTestAlert = true
-                }
-            } label: {
-                Label("Send Test Payload", systemImage: "paperplane.fill")
-            }
-            .disabled(!settings.isConfigured)
-        } footer: {
-            Text("Sends a test payload with fake data to verify your webhook configuration.")
+        .navigationTitle("Settings")
+        .task {
+            webhook = settings.webhookURL
+            do { token = try settings.authToken ?? "" }
+            catch { message = error.localizedDescription }
         }
+        .alert("Connection", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: { Text(message ?? "") }
+        .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
+        .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
     }
-    
-    private var aboutSection: some View {
-        Section {
-            LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
-            
-            Link(destination: URL(string: "https://github.com")!) {
-                Label("Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
-            }
-        } header: {
-            Text("About")
-        } footer: {
-            Text("Pulsewire is a privacy-first health sync tool. No data is collected, tracked, or shared with third parties. All data goes directly to your configured webhook.")
-        }
-    }
-}
-
-#Preview {
-    SettingsView()
-        .environmentObject(HealthKitManager.shared)
-        .environmentObject(SyncManager.shared)
 }

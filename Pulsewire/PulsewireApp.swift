@@ -2,18 +2,25 @@ import SwiftUI
 
 @main
 struct PulsewireApp: App {
-    @StateObject private var healthManager = HealthKitManager.shared
-    @StateObject private var syncManager = SyncManager.shared
-    
-    init() {
-        BackgroundTaskManager.shared.registerBackgroundTasks()
-    }
-    
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(healthManager)
-                .environmentObject(syncManager)
+                .task { await HealthKitManager.shared.updateObservers() }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task {
+                            await HealthKitManager.shared.updateObservers()
+                            if AppSettings.shared.isConfigured && !AppSettings.shared.enabledMetrics.isEmpty {
+                                try? await SyncManager.shared.syncNow()
+                            }
+                        }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    Task { try? await SyncManager.shared.syncNow() }
+                }
         }
     }
 }
