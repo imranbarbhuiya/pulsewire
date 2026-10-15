@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background gradient -->
+  <defs>
+    <linearGradient id="bgGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#007AFF;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#5856D6;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="waveGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#FFFFFF;stop-opacity:1" />
+      <stop offset="70%" style="stop-color:#FFFFFF;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#FFFFFF;stop-opacity:0.6" />
+    </linearGradient>
+  </defs>
+  
+  <!-- Background with rounded corners -->
+  <rect width="1024" height="1024" rx="226" fill="url(#bgGradient)"/>
+  
+  <!-- Pulse wave that transitions to a wire/signal -->
+  <g transform="translate(100, 512)">
+    <!-- Heart rate pulse wave -->
+    <path d="M 0,0 L 120,0 L 140,-120 L 180,180 L 220,-80 L 240,0 L 320,0" 
+          stroke="url(#waveGradient)" 
+          stroke-width="32" 
+          stroke-linecap="round" 
+          stroke-linejoin="round"
+          fill="none"/>
+    
+    <!-- Transition dots -->
+    <circle cx="350" cy="0" r="12" fill="#FFFFFF" opacity="0.9"/>
+    <circle cx="390" cy="0" r="10" fill="#FFFFFF" opacity="0.8"/>
+    <circle cx="425" cy="0" r="8" fill="#FFFFFF" opacity="0.7"/>
+    
+    <!-- Signal/wire lines -->
+    <path d="M 455,0 L 550,0 L 570,30 L 590,-30 L 610,0 L 824,0" 
+          stroke="#FFFFFF" 
+          stroke-width="28" 
+          stroke-linecap="round" 
+          stroke-linejoin="round"
+          fill="none"
+          opacity="0.6"/>
+  </g>
+</svg>

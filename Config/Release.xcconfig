@@ -1,0 +1,10 @@
+// Release Configuration
+// Set your Bundle ID and Team ID here before building
+
+BUNDLE_ID = com.example.pulsewire
+TEAM_ID = XXXXXXXXXX
+
+// Build settings
+SWIFT_OPTIMIZATION_LEVEL = -O
+SWIFT_COMPILATION_MODE = wholemodule
+ENABLE_TESTABILITY = NO

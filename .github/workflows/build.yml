@@ -1,0 +1,48 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, cursor/** ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-14
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    
+    - name: Select Xcode
+      run: sudo xcode-select -s /Applications/Xcode_16.0.app/Contents/Developer || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+    
+    - name: Xcode version
+      run: xcodebuild -version
+    
+    - name: Install XcodeGen
+      run: brew install xcodegen
+    
+    - name: Generate Xcode project
+      run: xcodegen generate
+    
+    - name: Build
+      run: |
+        xcodebuild clean build \
+          -project Pulsewire.xcodeproj \
+          -scheme Pulsewire \
+          -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+          -configuration Debug \
+          CODE_SIGN_IDENTITY="" \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGNING_ALLOWED=NO
+    
+    - name: Run tests
+      run: |
+        xcodebuild test \
+          -project Pulsewire.xcodeproj \
+          -scheme Pulsewire \
+          -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+          CODE_SIGN_IDENTITY="" \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGNING_ALLOWED=NO
