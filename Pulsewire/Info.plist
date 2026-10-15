@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Pulsewire reads the metrics you enable to sync to your webhook and, if enabled, calculate an HRV strain estimate for your Slack status.</string>
+	<string>Pulsewire reads the metrics you enable to calculate approximate stress and energy scores, sync to your webhook and, if enabled, update your Slack status.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Pulsewire does not add or change Health data. It only reads the metrics you enable.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

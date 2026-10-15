@@ -7,6 +7,7 @@ final class SyncManager {
     static let shared = SyncManager()
     var isSyncing = false
     var syncProgress = ""
+    var estimates: WellnessEstimates?
     private var syncRequested = false
     private var activeSync: Task<Void, Error>?
     private let session: URLSession
@@ -43,13 +44,18 @@ final class SyncManager {
         do {
             guard settings.canSync else { throw SyncError.notConfigured }
             guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
+            syncProgress = "Estimating stress and energy…"
+            let samples = try await HealthKitManager.shared.estimateSamples()
+            let sleepGoal = settings.sleepGoal
+            let snapshot = await Task.detached(priority: .utility) {
+                WellnessCalculator.calculate(samples, sleepGoal: sleepGoal)
+            }.value
+            estimates = snapshot
             var slackError: (any Error)?
             if settings.slackEnabled {
-                syncProgress = "Checking HRV for Slack…"
-                do {
-                    let readings = try await HealthKitManager.shared.recentHRV()
-                    try await SlackSyncManager.shared.update(from: readings)
-                } catch { slackError = error }
+                syncProgress = "Updating Slack…"
+                do { try await SlackSyncManager.shared.update(snapshot) }
+                catch { slackError = error }
             }
             guard let endpoint = settings.endpoint else {
                 if let slackError { throw slackError }
@@ -99,7 +105,7 @@ final class SyncManager {
             guard settings.endpoint == endpoint else { throw CancellationError() }
             let heartbeat = SyncPayload(deviceTimezone: TimeZone.current.identifier,
                 syncTimestamp: ISO8601DateFormatter().string(from: Date()), samples: [],
-                enabledMetrics: settings.enabledMetrics.sorted())
+                enabledMetrics: settings.enabledMetrics.sorted(), estimates: snapshot)
             try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: settings.enabledMetrics,
                 body: try JSONEncoder().encode(heartbeat), anchors: [:]))
             try await deliverPending(store)

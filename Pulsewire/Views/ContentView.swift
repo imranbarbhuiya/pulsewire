@@ -17,7 +17,7 @@ struct ContentView: View {
                             ContentUnavailableView {
                                 Label("Connect a Destination", systemImage: "point.3.connected.trianglepath.dotted")
                             } description: {
-                                Text("Update your Slack status from HRV, or send selected Health data to your own webhook.")
+                                Text("Update your Slack status with stress and energy estimates, or send selected Health data to your own webhook.")
                             } actions: {
                                 Button("Open Settings") { selection = 2 }
                             }
@@ -57,21 +57,19 @@ struct ContentView: View {
                             .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
                             .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
                         }
-                        if settings.slackEnabled {
+                        if let estimate = sync.estimates {
                             Section {
-                                if let estimate = slack.estimate {
-                                    LabeledContent("HRV Strain", value: "\(estimate.score)/100")
-                                    LabeledContent("Baseline", value: "\(estimate.baselineDays) days")
-                                    LabeledContent("Reading") {
-                                        Text(estimate.date, format: .dateTime.month().day().hour().minute())
-                                    }
+                                TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                                    LabeledContent("Stress", value: estimate.stress.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? (estimate.state == "active" ? "Active / recovering" : "Unavailable"))
+                                    LabeledContent("Energy", value: estimate.energy.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? "Unavailable")
                                 }
-                                Text(slack.statusMessage)
-                                    .foregroundStyle(.secondary)
+                                LabeledContent("Baseline", value: "\(estimate.baselineDays) days")
+                                ForEach(estimate.context, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                                if settings.slackEnabled { Text(slack.statusMessage).foregroundStyle(.secondary) }
                             } header: {
-                                Label("Slack", systemImage: "number")
+                                Label("Stress & Energy", systemImage: "waveform.path.ecg")
                             } footer: {
-                                Text("An estimate relative to your HRV baseline, not a measured stress percentage. Statuses expire 90 minutes after the reading. Updates depend on Health delivery and iOS background time.")
+                                Text("Personal estimates for fun, not measured stress or remaining calories. The same estimates go to Slack and your webhook. Missing or old readings are shown as unavailable.")
                             }
                         }
                         Section {
@@ -108,7 +106,7 @@ struct ContentView: View {
                                 }
                             }
                         } footer: {
-                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Slack uses HRV (RMSSD) or Heart Rate Variability (SDNN). Turning a metric off stops its background delivery.")
+                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Stress and energy use enabled sleep, heart and activity data. Turning a metric off stops its background delivery.")
                         }
                         Section {
                             Button {

@@ -36,7 +36,7 @@ private final class SlackProtocol: URLProtocol, @unchecked Sendable {
 @Suite(.serialized)
 @MainActor
 struct SlackSyncTests {
-    private let fixture = HRVStrainTests()
+    private let fixture = WellnessEstimatesTests()
     private var blank: SlackProfile { SlackProfile(text: "", emoji: "", expiresAt: 0) }
     private var success: SlackProtocol.Reply { .init(body: Data("{\"ok\":true}".utf8)) }
 
@@ -59,11 +59,11 @@ struct SlackSyncTests {
         defer { session.invalidateAndCancel() }
         try SlackProtocol.state.withLock { $0 = .init(replies: [try profile(blank), success]) }
         let manager = SlackSyncManager(session: session, defaults: defaults, token: { "synthetic-slack-token" })
-        let readings = fixture.baseline() + [fixture.reading(20)]
-        try await manager.update(from: readings, now: fixture.now, calendar: fixture.calendar)
-        #expect(manager.estimate?.score == 100)
+        let snapshot = fixture.calculate(fixture.history(hrv: 20, heartRate: 85))
+        try await manager.update(snapshot, now: fixture.now)
+        #expect(snapshot.stress?.value == 90)
         let reopened = SlackSyncManager(session: session, defaults: defaults, token: { "synthetic-slack-token" })
-        try await reopened.update(from: readings, now: fixture.now, calendar: fixture.calendar)
+        try await reopened.update(snapshot, now: fixture.now)
         let requests = SlackProtocol.state.withLock { $0.requests }
         #expect(requests.map { $0.url?.lastPathComponent } == ["users.profile.get", "users.profile.set"])
         #expect(requests.allSatisfy { $0.url?.host == "slack.com" && $0.httpMethod == "POST" })
@@ -79,7 +79,7 @@ struct SlackSyncTests {
         let manual = SlackProfile(text: "Meeting", emoji: ":calendar:", expiresAt: 0)
         try SlackProtocol.state.withLock { $0 = .init(replies: [try profile(manual)]) }
         let manager = SlackSyncManager(session: session, defaults: defaults, token: { "synthetic" })
-        try await manager.update(from: fixture.baseline() + [fixture.reading(20)], now: fixture.now, calendar: fixture.calendar)
+        try await manager.update(fixture.calculate(fixture.history()), now: fixture.now)
         #expect(manager.statusMessage.contains("Keeping your active Slack status"))
         #expect(SlackProtocol.state.withLock { $0.requests.count } == 1)
     }
@@ -90,17 +90,17 @@ struct SlackSyncTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let session = session()
         defer { session.invalidateAndCancel() }
-        let current = fixture.reading(20)
-        let readings = fixture.baseline() + [current]
-        let proposed = SlackProfile(text: "HRV strain: 100/100 (estimate)", emoji: ":red_circle:", expiresAt: Int(current.date.addingTimeInterval(90 * 60).timeIntervalSince1970))
+        let snapshot = fixture.calculate(fixture.history(hrv: 20, heartRate: 85))
+        let expiry = try #require(snapshot.expiresAt)
+        let proposed = SlackProfile(text: snapshot.slackText, emoji: ":red_circle:", expiresAt: Int(expiry.timeIntervalSince1970))
         try SlackProtocol.state.withLock { $0 = .init(replies: [try profile(blank), .init(body: Data("{\"ok\":false,\"error\":\"missing_scope\"}".utf8)),
             try profile(blank), .init(body: Data(), offline: true), try profile(proposed)]) }
         let manager = SlackSyncManager(session: session, defaults: defaults, token: { "synthetic" })
-        await #expect(throws: (any Error).self) { try await manager.update(from: readings, now: fixture.now, calendar: fixture.calendar) }
+        await #expect(throws: (any Error).self) { try await manager.update(snapshot, now: fixture.now) }
         #expect(manager.statusMessage.contains("missing_scope"))
-        await #expect(throws: (any Error).self) { try await manager.update(from: readings, now: fixture.now, calendar: fixture.calendar) }
-        try await manager.update(from: readings, now: fixture.now, calendar: fixture.calendar)
-        try await manager.update(from: readings, now: fixture.now, calendar: fixture.calendar)
+        await #expect(throws: (any Error).self) { try await manager.update(snapshot, now: fixture.now) }
+        try await manager.update(snapshot, now: fixture.now)
+        try await manager.update(snapshot, now: fixture.now)
         #expect(SlackProtocol.state.withLock { $0.requests.count } == 5)
     }
 
@@ -110,15 +110,15 @@ struct SlackSyncTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let session = session()
         defer { session.invalidateAndCancel() }
-        let current = fixture.reading(45)
-        let proposed = SlackProfile(text: "HRV strain: 50/100 (estimate)", emoji: ":large_yellow_circle:", expiresAt: Int(current.date.addingTimeInterval(90 * 60).timeIntervalSince1970))
+        let snapshot = fixture.calculate(fixture.history())
+        let expiry = try #require(snapshot.expiresAt)
+        let proposed = SlackProfile(text: snapshot.slackText, emoji: ":large_green_circle:", expiresAt: Int(expiry.timeIntervalSince1970))
         let expired = SlackProfile(text: "Old manual status", emoji: ":coffee:", expiresAt: Int(fixture.now.addingTimeInterval(-60).timeIntervalSince1970))
         try SlackProtocol.state.withLock { $0 = .init(replies: [try profile(expired), success, try profile(proposed), success]) }
         let manager = SlackSyncManager(session: session, defaults: defaults, token: { "synthetic" })
-        try await manager.update(from: fixture.baseline() + [current], now: fixture.now, calendar: fixture.calendar)
-        #expect(manager.estimate?.expiresAt == current.date.addingTimeInterval(90 * 60))
-        try await manager.update(from: fixture.baseline(), now: fixture.now, calendar: fixture.calendar)
-        #expect(manager.estimate == nil)
+        try await manager.update(snapshot, now: fixture.now)
+        #expect(expiry == fixture.now.addingTimeInterval(80 * 60))
+        try await manager.update(fixture.calculate([]), now: fixture.now)
         #expect(SlackProtocol.state.withLock { $0.requests.map { $0.url?.lastPathComponent } } == ["users.profile.get", "users.profile.set", "users.profile.get", "users.profile.set"])
     }
 
@@ -130,8 +130,7 @@ struct SlackSyncTests {
         defer { session.invalidateAndCancel() }
         SlackProtocol.state.withLock { $0 = .init() }
         let manager = SlackSyncManager(session: session, defaults: defaults, token: { nil })
-        try await manager.update(from: [fixture.reading(30)], now: fixture.now, calendar: fixture.calendar)
-        #expect(manager.baselineDays == 0)
+        try await manager.update(fixture.calculate([fixture.sample(.heartRateVariabilityRMSSD, 30)]), now: fixture.now)
         #expect(manager.statusMessage.contains("0 of 7"))
         #expect(SlackProtocol.state.withLock { $0.requests.isEmpty })
         let value = SlackProfile(text: "Synthetic", emoji: ":heart:", expiresAt: 123)

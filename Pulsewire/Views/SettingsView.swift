@@ -36,7 +36,7 @@ struct SettingsView: View {
                             if previous != value { SlackSyncManager.shared.resetPublishedStatus() }
                             settings.slackEnabled = slackEnabled
                             if slackEnabled {
-                                settings.enabledMetrics.formUnion([HealthMetric.heartRateVariability.rawValue, HealthMetric.heartRateVariabilityRMSSD.rawValue])
+                                settings.enabledMetrics.formUnion([.sleepAnalysis, .heartRate, .restingHeartRate, .heartRateVariability, .heartRateVariabilityRMSSD, .steps, .activeEnergy, .exerciseMinutes, .workouts].map { (metric: HealthMetric) in metric.rawValue })
                                 await HealthKitManager.shared.requestAuthorization()
                             }
                             message = "Slack settings saved. Use Sync Now to check your baseline and update your status."
@@ -46,9 +46,17 @@ struct SettingsView: View {
             } header: {
                 Text("Slack")
             } footer: {
-                Text("Uses HRV from Health to publish a strain estimate, with at least 7 baseline days. Your token stays in Keychain. Disconnect Welltory’s Slack integration and clear its status first. Active manual statuses are preserved.")
+                Text("Publishes approximate stress and energy using sleep, heart signals and activity, with at least 7 baseline days. Your token stays in Keychain. Disconnect Welltory’s Slack integration and clear its status first. Active manual statuses are preserved.")
             }
             .disabled(sync.isSyncing || savingSlack || testing)
+
+            Section {
+                Stepper(value: $settings.sleepGoal, in: 6...10, step: 0.25) {
+                    LabeledContent("Sleep Goal", value: "\(settings.sleepGoal.formatted()) hours")
+                }
+            } footer: {
+                Text("The energy estimate compares sleep with this goal, rather than treating your usual short nights as enough sleep.")
+            }
 
             Section {
                 TextField("HTTPS Webhook URL", text: $webhook)

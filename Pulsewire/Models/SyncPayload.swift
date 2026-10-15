@@ -7,6 +7,7 @@ struct SyncPayload: Codable, Sendable {
     let syncTimestamp: String
     let samples: [HealthSample]
     var enabledMetrics: [String]? = nil
+    var estimates: WellnessEstimates? = nil
 
     struct HealthSample: Codable, Sendable {
         var id: UUID? = nil
@@ -44,6 +45,9 @@ struct SyncPayload: Codable, Sendable {
                     let preferredUnit = preferredUnit(for: quantitySample.quantityType)
                     value = quantitySample.quantity.doubleValue(for: preferredUnit)
                     unit = preferredUnit.unitString
+                    if let motion = sample.metadata?[HKMetadataKeyHeartRateMotionContext] as? NSNumber {
+                        metadata = ["motionContext": motion.intValue == 1 ? "sedentary" : motion.intValue == 2 ? "active" : "unknown"]
+                    }
                 } else if let categorySample = sample as? HKCategorySample {
                     value = Double(categorySample.value)
 

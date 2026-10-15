@@ -10,6 +10,10 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(slackEnabled, forKey: "slackEnabled") }
     }
 
+    var sleepGoal: Double {
+        didSet { UserDefaults.standard.set(sleepGoal, forKey: "sleepGoal") }
+    }
+
     var canSync: Bool { isConfigured || slackEnabled }
     var slackToken: String? { get throws { try KeychainHelper.shared.retrieve(key: "slackToken") } }
 
@@ -55,6 +59,7 @@ final class AppSettings {
     }
 
     private init() {
+        self.sleepGoal = UserDefaults.standard.object(forKey: "sleepGoal") as? Double ?? 8
         self.slackEnabled = UserDefaults.standard.bool(forKey: "slackEnabled")
         self.webhookURL = UserDefaults.standard.string(forKey: "webhookURL") ?? ""
         self.enabledMetrics = Set(UserDefaults.standard.array(forKey: "enabledMetrics") as? [String] ?? [])

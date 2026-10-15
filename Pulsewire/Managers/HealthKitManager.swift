@@ -71,22 +71,21 @@ final class HealthKitManager {
         }
     }
 
-    func recentHRV(now: Date = .now) async throws -> [HRVReading] {
+    func estimateSamples(now: Date = .now) async throws -> [SyncPayload.HealthSample] {
         guard isAvailable else { throw SyncError.unavailable }
-        let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-31 * 86_400), end: now, options: .strictStartDate)
-        var readings: [HRVReading] = []
-        for metric in [HealthMetric.heartRateVariabilityRMSSD, .heartRateVariability] where enabledMetrics.contains(metric) {
-            let type = HKQuantityType(metric == .heartRateVariabilityRMSSD ? .heartRateVariabilityRMSSD : .heartRateVariabilitySDNN)
-            let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: predicate)],
-                sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])
-            let samples = try await query.result(for: store)
-            readings += samples.map {
-                HRVReading(id: $0.uuid, metric: metric, date: $0.startDate,
-                    milliseconds: $0.quantity.doubleValue(for: .secondUnit(with: .milli)),
-                    source: $0.sourceRevision.source.bundleIdentifier)
+        let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-29 * 86_400), end: now, options: .strictStartDate)
+        var samples: [String: [HKSample]] = [:]
+        for metric in enabledMetrics {
+            samples[metric.rawValue] = try await withCheckedThrowingContinuation { continuation in
+                let query = HKSampleQuery(sampleType: metric.sampleType, predicate: predicate, limit: HKObjectQueryNoLimit,
+                    sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, result, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume(returning: result ?? []) }
+                }
+                store.execute(query)
             }
         }
-        return readings
+        return SyncPayload.build(from: samples).samples
     }
 
     struct Batch {

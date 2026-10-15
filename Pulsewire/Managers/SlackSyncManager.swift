@@ -17,16 +17,13 @@ struct SlackProfile: Codable, Equatable, Sendable {
 @Observable
 final class SlackSyncManager {
     static let shared = SlackSyncManager()
-    var statusMessage = "Sync to check your HRV baseline."
-    var estimate: HRVStrain.Estimate?
-    var baselineDays = 0
+    var statusMessage = "Sync to estimate stress and energy."
     private let session: URLSession
     private let defaults: UserDefaults
     private let token: @MainActor () throws -> String?
     private let publishedKey = "slackPublishedStatus"
 
     private struct Published: Codable {
-        let sampleID: UUID
         let profile: SlackProfile
     }
 
@@ -47,53 +44,39 @@ final class SlackSyncManager {
         defaults.removeObject(forKey: publishedKey)
     }
 
-    func update(from readings: [HRVReading], now: Date = .now, calendar: Calendar = .current) async throws {
+    func update(_ snapshot: WellnessEstimates, now: Date = .now) async throws {
         let previous = defaults.data(forKey: publishedKey).flatMap { try? JSONDecoder().decode(Published.self, from: $0) }
-        let result = HRVStrain.calculate(readings, now: now, calendar: calendar)
-        let next: HRVStrain.Estimate?
-        switch result {
-        case .noRecentData:
-            next = nil
-            baselineDays = 0
-            statusMessage = "No HRV reading in the last 90 minutes."
-        case .calibrating(let days):
-            next = nil
-            baselineDays = days
-            statusMessage = "Building your baseline: \(days) of 7 days."
-        case .ready(let value):
-            next = value
-            baselineDays = value.baselineDays
-        }
-        estimate = next
+        let fresh = [snapshot.stress, snapshot.energy].compactMap { $0 }.allSatisfy { $0.isFresh(at: now) }
+        let hasScore = snapshot.stress != nil || snapshot.energy != nil
         do {
-            guard let next else {
-                if let previous, previous.profile.expiresAt > Int(now.timeIntervalSince1970),
-                   !readings.contains(where: { $0.id == previous.sampleID }) {
+            guard fresh, hasScore, let expiry = snapshot.expiresAt else {
+                statusMessage = snapshot.state == "calibrating" ? "Building your baseline: \(snapshot.baselineDays) of 7 days." : "No fresh estimates. Check Health access and recent readings."
+                if let previous {
                     let current = try await profile()
                     if current == previous.profile { try await setProfile(SlackProfile(text: "", emoji: "", expiresAt: 0)) }
                     resetPublishedStatus()
                 }
                 return
             }
-            let proposed = SlackProfile(text: "HRV strain: \(next.score)/100 (estimate)",
-                emoji: next.score >= 70 ? ":red_circle:" : next.score >= 40 ? ":large_yellow_circle:" : ":large_green_circle:",
-                expiresAt: Int(next.expiresAt.timeIntervalSince1970))
-            if previous?.sampleID == next.sampleID, previous?.profile == proposed {
-                statusMessage = "This reading has already been sent to Slack."
+            let severity = max(snapshot.stress?.value ?? 0, snapshot.energy.map { 100 - $0.value } ?? 0)
+            let proposed = SlackProfile(text: snapshot.slackText,
+                emoji: severity >= 70 ? ":red_circle:" : severity >= 40 ? ":large_yellow_circle:" : ":large_green_circle:",
+                expiresAt: Int(expiry.timeIntervalSince1970))
+            if previous?.profile == proposed {
+                statusMessage = "These estimates have already been sent to Slack."
                 return
             }
             let current = try await profile()
             if current != proposed {
-                let active = !current.text.isEmpty && (current.expiresAt == 0 || current.expiresAt > Int(now.timeIntervalSince1970))
+                let active = (!current.text.isEmpty || !current.emoji.isEmpty) && (current.expiresAt == 0 || current.expiresAt > Int(now.timeIntervalSince1970))
                 if active && current != previous?.profile {
                     statusMessage = "Keeping your active Slack status. Clear it to start automatic updates."
                     return
                 }
                 try await setProfile(proposed)
             }
-            let published = Published(sampleID: next.sampleID, profile: proposed)
-            defaults.set(try JSONEncoder().encode(published), forKey: publishedKey)
-            statusMessage = "HRV strain updated on Slack."
+            defaults.set(try JSONEncoder().encode(Published(profile: proposed)), forKey: publishedKey)
+            statusMessage = "Stress and energy updated on Slack."
         } catch {
             statusMessage = "Slack: \(error.localizedDescription)"
             throw error
