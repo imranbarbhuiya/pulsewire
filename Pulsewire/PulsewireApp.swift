@@ -4,10 +4,14 @@ import SwiftUI
 struct PulsewireApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        HealthKitManager.shared.startObservers()
+        Task { await HealthKitManager.shared.updateObservers() }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .task { await HealthKitManager.shared.updateObservers() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         Task {

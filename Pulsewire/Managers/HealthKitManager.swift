@@ -33,26 +33,31 @@ final class HealthKitManager {
         HealthMetric.allCases.filter { AppSettings.shared.enabledMetrics.contains($0.rawValue) }
     }
 
+    func startObservers() {
+        guard isAvailable else { return }
+        for metric in enabledMetrics where observers[metric] == nil {
+            let query = HKObserverQuery(sampleType: metric.sampleType, predicate: nil) { _, completion, error in
+                // HealthKit permits completion on any queue, but its callback lacks Sendable.
+                nonisolated(unsafe) let finish = completion
+                Task { @MainActor in
+                    defer { finish() }
+                    guard error == nil else { return }
+                    try? await SyncManager.shared.syncNow()
+                }
+            }
+            observers[metric] = query
+            store.execute(query)
+        }
+    }
+
     func updateObservers() async {
         guard isAvailable else { return }
+        startObservers()
         authorizationError = nil
         for metric in HealthMetric.allCases {
             let type = metric.sampleType
             do {
                 if enabledMetrics.contains(metric) {
-                    if observers[metric] == nil {
-                        let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
-                            // HealthKit permits completion on any queue, but its callback lacks Sendable.
-                            nonisolated(unsafe) let finish = completion
-                            Task { @MainActor in
-                                defer { finish() }
-                                guard error == nil else { return }
-                                try? await SyncManager.shared.syncNow()
-                            }
-                        }
-                        observers[metric] = query
-                        store.execute(query)
-                    }
                     try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
                 } else {
                     if let query = observers.removeValue(forKey: metric) {
