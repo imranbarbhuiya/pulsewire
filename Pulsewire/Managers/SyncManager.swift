@@ -58,6 +58,7 @@ final class SyncManager {
                 return
             }
             let store = try SyncStore(file: storeFile)
+            try store.prepare(for: endpoint)
             if let pending = store.pending,
                pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
                 try store.discardPending()
@@ -80,6 +81,7 @@ final class SyncManager {
                     let batch = try await HealthKitManager.shared.fetch(metric, anchor: store.anchor(for: metric.rawValue))
                     let changes = batch.samples.count + batch.deleted.count
                     var payload = SyncPayload.build(from: [metric.rawValue: batch.samples])
+                    payload.enabledMetrics = settings.enabledMetrics.sorted()
                     payload.deletedSamples = batch.deleted.map { .init(id: $0.uuid, type: metric.rawValue) }
                     let pending = SyncStore.Pending(id: UUID(), endpoint: endpoint, metrics: [metric.rawValue],
                         body: try JSONEncoder().encode(payload),
@@ -94,6 +96,13 @@ final class SyncManager {
                     hasMore = changes >= 500
                 }
             }
+            guard settings.endpoint == endpoint else { throw CancellationError() }
+            let heartbeat = SyncPayload(deviceTimezone: TimeZone.current.identifier,
+                syncTimestamp: ISO8601DateFormatter().string(from: Date()), samples: [],
+                enabledMetrics: settings.enabledMetrics.sorted())
+            try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: settings.enabledMetrics,
+                body: try JSONEncoder().encode(heartbeat), anchors: [:]))
+            try await deliverPending(store)
             settings.lastSyncDate = Date()
             settings.lastSyncStatus = count == 0 ? "Up to date. No new readable data." : "Sent \(count) changes."
             if let slackError { throw slackError }

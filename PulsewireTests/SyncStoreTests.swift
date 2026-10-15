@@ -57,4 +57,25 @@ struct SyncStoreTests {
         }
         #expect(store.pending == nil)
     }
+
+    @Test func destinationKeepsOwnAnchorsAndChangingItRestartsHistory() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let first = try #require(URL(string: "https://example.invalid/first"))
+        let second = try #require(URL(string: "https://example.invalid/second"))
+        let store = try SyncStore(file: file)
+        try store.prepare(for: first)
+        let anchor = HKQueryAnchor(fromValue: 12)
+        try store.enqueue(.init(id: UUID(), endpoint: first, metrics: ["Steps"], body: Data(),
+            anchors: ["Steps": SyncStore.archive(anchor)]))
+        try store.acknowledge()
+        try store.prepare(for: first)
+        #expect(try store.anchor(for: "Steps") == anchor)
+        let reopened = try SyncStore(file: file)
+        try reopened.prepare(for: second)
+        #expect(try reopened.anchor(for: "Steps") == nil)
+        #expect(reopened.pending == nil)
+        #expect(try SyncStore(file: file).anchor(for: "Steps") == nil)
+    }
 }

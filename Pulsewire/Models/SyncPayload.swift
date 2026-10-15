@@ -6,6 +6,7 @@ struct SyncPayload: Codable, Sendable {
     let deviceTimezone: String
     let syncTimestamp: String
     let samples: [HealthSample]
+    var enabledMetrics: [String]? = nil
 
     struct HealthSample: Codable, Sendable {
         var id: UUID? = nil
@@ -61,6 +62,10 @@ struct SyncPayload: Codable, Sendable {
                         "totalDistance": String(format: "%.2f", workout.totalDistance?.doubleValue(for: .meter()) ?? 0)
                     ]
                 }
+
+                metadata = (metadata ?? [:]).merging([
+                    "sourceBundleIdentifier": sample.sourceRevision.source.bundleIdentifier
+                ]) { _, source in source }
 
                 let healthSample = HealthSample(
                     id: sample.uuid,

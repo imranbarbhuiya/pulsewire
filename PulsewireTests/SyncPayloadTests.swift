@@ -28,6 +28,7 @@ struct SyncPayloadTests {
             #expect(result.unit == unit.unitString)
             #expect(abs((result.value ?? 0) - value) < 0.0001)
             #expect(result.endTimestamp == nil)
+            #expect(result.metadata?["sourceBundleIdentifier"] == sample.sourceRevision.source.bundleIdentifier)
         }
     }
 
@@ -49,6 +50,7 @@ struct SyncPayloadTests {
         var payload = SyncPayload.build(from: ["Steps": [late, early]], timezone: zone)
         let deletedID = UUID()
         payload.deletedSamples = [.init(id: deletedID, type: "Steps")]
+        payload.enabledMetrics = ["Steps"]
         let data = try JSONEncoder().encode(payload)
         let decoded = try JSONDecoder().decode(SyncPayload.self, from: data)
         #expect(decoded.version == 1)
@@ -57,11 +59,21 @@ struct SyncPayloadTests {
         #expect(decoded.samples[0].timestamp.hasSuffix("+05:30"))
         #expect(decoded.deletedSamples[0].id == deletedID)
         #expect(decoded.deletedSamples[0].type == "Steps")
+        #expect(decoded.enabledMetrics == ["Steps"])
     }
 
     @Test func emptyPayload() {
         let payload = SyncPayload.build(from: [:])
         #expect(payload.samples.isEmpty)
         #expect(payload.deletedSamples.isEmpty)
+    }
+
+    @Test func heartbeatContainsSelectionWithoutSamples() throws {
+        let payload = SyncPayload(deviceTimezone: "UTC", syncTimestamp: "2026-01-01T12:00:00Z",
+            samples: [], enabledMetrics: ["Steps", "Heart Rate"])
+        let decoded = try JSONDecoder().decode(SyncPayload.self, from: JSONEncoder().encode(payload))
+        #expect(decoded.samples.isEmpty)
+        #expect(decoded.deletedSamples.isEmpty)
+        #expect(decoded.enabledMetrics == ["Steps", "Heart Rate"])
     }
 }

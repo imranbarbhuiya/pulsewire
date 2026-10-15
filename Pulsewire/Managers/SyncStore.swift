@@ -12,6 +12,7 @@ final class SyncStore {
     }
 
     private struct State: Codable {
+        var endpoint: URL?
         var anchors: [String: Data] = [:]
         var pending: Pending?
     }
@@ -27,6 +28,13 @@ final class SyncStore {
         } else {
             state = State()
         }
+    }
+
+    func prepare(for endpoint: URL) throws {
+        guard state.endpoint != endpoint else { return }
+        var next = State()
+        next.endpoint = endpoint
+        try save(next)
     }
 
     func anchor(for metric: String) throws -> HKQueryAnchor? {
