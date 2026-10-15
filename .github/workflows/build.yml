@@ -1,48 +1,60 @@
-name: Build
+name: Build and test
 
 on:
   push:
-    branches: [ main, cursor/** ]
   pull_request:
-    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: macos-14
-    
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-    
-    - name: Select Xcode
-      run: sudo xcode-select -s /Applications/Xcode_16.0.app/Contents/Developer || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-    
-    - name: Xcode version
-      run: xcodebuild -version
-    
-    - name: Install XcodeGen
-      run: brew install xcodegen
-    
-    - name: Generate Xcode project
-      run: xcodegen generate
-    
-    - name: Build
-      run: |
-        xcodebuild clean build \
-          -project Pulsewire.xcodeproj \
-          -scheme Pulsewire \
-          -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
-          -configuration Debug \
-          CODE_SIGN_IDENTITY="" \
-          CODE_SIGNING_REQUIRED=NO \
-          CODE_SIGNING_ALLOWED=NO
-    
-    - name: Run tests
-      run: |
-        xcodebuild test \
-          -project Pulsewire.xcodeproj \
-          -scheme Pulsewire \
-          -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
-          CODE_SIGN_IDENTITY="" \
-          CODE_SIGNING_REQUIRED=NO \
-          CODE_SIGNING_ALLOWED=NO
+      - uses: actions/checkout@v7
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen generate
+      - name: Select iPhone simulator
+        run: |
+          xcrun simctl list devices available --json > /tmp/devices.json
+          python3 - <<'PY'
+          import json, os
+          devices = json.load(open('/tmp/devices.json'))['devices']
+          candidates = [d for runtime, group in devices.items()
+                        if runtime.startswith('com.apple.CoreSimulator.SimRuntime.iOS-27-')
+                        for d in group if d['isAvailable'] and d['name'].startswith('iPhone')]
+          if not candidates:
+              raise SystemExit('An iOS 27 iPhone simulator is required')
+          device = candidates[0]
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f"SIMULATOR_ID={device['udid']}\n")
+          print(device['name'], device['udid'])
+          PY
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build -project Pulsewire.xcodeproj -scheme Pulsewire \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= | tee build.log
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test -project Pulsewire.xcodeproj -scheme Pulsewire \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/DerivedData -resultBundlePath build/Tests.xcresult \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= | tee test.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-and-test-results
+          path: |
+            build.log
+            test.log
+            build/Tests.xcresult
