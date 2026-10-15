@@ -114,6 +114,32 @@ test('history pagination handles equal timestamps without missing types or IDs',
   assert.equal(filtered.samples.length, 1);
 });
 
+test('incremental reads include late measurements and deletions after event cleanup', async () => {
+  const original = body();
+  const item = original.samples[0];
+  assert.ok(item?.id);
+  await ingest(original);
+  const first = await store.changes({ metrics: [], limit: 1 });
+  assert.ok(first.cursor);
+  const late = body('Heart Rate');
+  late.samples[0]!.timestamp = '2025-01-01T00:00:00Z';
+  await ingest(late);
+  await ingest({ ...original, samples: [], deletedSamples: [{ id: item.id, type: item.type }] });
+  await db.exec("UPDATE events SET created_at = now() - interval '8 days'");
+  await store.cleanup();
+  const second = await store.changes({ metrics: [], limit: 1, cursor: first.cursor });
+  assert.equal(second.samples[0]?.timestamp, '2025-01-01T00:00:00Z');
+  assert.equal(second.hasMore, true);
+  assert.ok(second.cursor);
+  const third = await store.changes({ metrics: [], limit: 1, cursor: second.cursor });
+  assert.deepEqual(third.deletedSamples, [{ id: item.id, type: item.type }]);
+  assert.equal(third.hasMore, false);
+  assert.ok(third.cursor);
+  const quiet = await store.changes({ metrics: [], limit: 1, cursor: third.cursor });
+  assert.equal(quiet.cursor, third.cursor);
+  assert.deepEqual(quiet.samples, []);
+});
+
 test('empty upload updates sync freshness but produces no change notification', async () => {
   assert.equal((await store.status()).stale, true);
   const input = body();
@@ -276,12 +302,15 @@ test('MCP 2026 discovery exposes tools and optional events; legacy tools still w
   assert.ok(discovered.result.capabilities.events);
   const listed = await rpcBody(await handle(rpc('tools/list')));
   assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ['get_health_history', 'get_latest_health', 'get_sync_status']);
+    ['get_health_changes', 'get_health_history', 'get_latest_health', 'get_sync_status']);
   const old = await rpcBody(await handle(rpc('tools/list', {}, false)));
-  assert.equal(old.result.tools.length, 3);
+  assert.equal(old.result.tools.length, 4);
   await ingest();
   const called = await rpcBody(await handle(rpc('tools/call', { name: 'get_latest_health', arguments: { metrics: [] } })));
   assert.equal(called.result.structuredContent.samples.length, 1);
+  const changes = await rpcBody(await handle(rpc('tools/call', { name: 'get_health_changes', arguments: {} })));
+  assert.equal(changes.result.structuredContent.samples.length, 1);
+  assert.equal(changes.result.structuredContent.hasMore, false);
   const listedEvents = await rpcBody(await handle(rpc('events/list')));
   assert.deepEqual(listedEvents.result.events[0].delivery, ['webhook']);
 });
@@ -304,7 +333,7 @@ test('MCP Events can be disabled without losing tools', async () => {
   const handle = createApp(store, { ...config, MCP_EVENTS_ENABLED: 'false' }, task => { tasks.push(task); }, noNetwork);
   const discovered = await rpcBody(await handle(rpc('server/discover')));
   assert.equal(discovered.result.capabilities.events, undefined);
-  assert.equal((await rpcBody(await handle(rpc('tools/list')))).result.tools.length, 3);
+  assert.equal((await rpcBody(await handle(rpc('tools/list')))).result.tools.length, 4);
   await store.subscribe('https://callback.example.invalid/hook', encryptSecret(config.GROK_WEBHOOK_SECRET!, config.EVENT_SECRET_KEY!), [], 60_000);
   await ingest(body(), randomUUID(), false);
   let sent = false;

@@ -41,6 +41,10 @@ export const historyQuery = filters.extend({
   cursor: z.string().max(512).optional(), limit: z.number().int().min(1).max(500).default(100)
 }).refine(value => Date.parse(value.to) >= Date.parse(value.from), 'Invalid date range');
 export type HistoryQuery = z.infer<typeof historyQuery>;
+export const changesQuery = filters.extend({
+  cursor: z.string().max(512).optional(), limit: z.number().int().min(1).max(500).default(100)
+});
+export type ChangesQuery = z.infer<typeof changesQuery>;
 export const subscription = z.object({
   name: z.literal('health.updated'), arguments: filters.default({ metrics: [] }),
   delivery: z.object({ mode: z.literal('webhook'), url: z.url(),

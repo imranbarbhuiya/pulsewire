@@ -1,12 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { sample, type HistoryQuery, type Payload, timestamp } from './contracts.js';
+import { sample, metric, type ChangesQuery, type HistoryQuery, type Payload, timestamp } from './contracts.js';
 
 export type Query = (sql: string, values?: unknown[]) => Promise<unknown[]>;
 const event = z.object({ eventId: z.uuid(), name: z.literal('health.updated'), timestamp,
   data: z.object({ batchId: z.uuid(), metrics: z.array(z.string()), sampleCount: z.number(), deletionCount: z.number() }),
   cursor: z.null() });
-export type HealthEvent = z.infer<typeof event>;
 const delivery = z.object({ event_id: z.uuid(), target: z.string(), attempts: z.number(), lease: z.uuid(),
   url: z.string().nullable(), secret: z.string().nullable(), event });
 export type Delivery = z.infer<typeof delivery>;
@@ -44,6 +43,26 @@ export class Store {
       timestamp: last.timestamp, id: last.id, type: last.type
     })).toString('base64url') : null;
     return { samples, nextCursor };
+  }
+
+  async changes(input: ChangesQuery) {
+    const position = z.object({ revision: z.string().regex(/^\d+$/), id: z.uuid(), type: metric });
+    const cursor = input.cursor ? position.parse(JSON.parse(Buffer.from(input.cursor, 'base64url').toString())) : undefined;
+    const rows = await this.query(`SELECT revision::text, id, type, deleted, data FROM samples
+      WHERE ($1::bigint IS NULL OR (revision, id, type) > ($1::bigint, $2::uuid, $3::text))
+        AND ($4::jsonb = '[]'::jsonb OR $4::jsonb ? type)
+      ORDER BY revision, id, type LIMIT $5`,
+      [cursor?.revision ?? null, cursor?.id ?? null, cursor?.type ?? null, JSON.stringify(input.metrics), input.limit + 1]);
+    const parsed = rows.map(row => position.extend({ deleted: z.boolean(), data: sample.nullable() }).parse(row));
+    const page = parsed.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      samples: page.flatMap(row => row.deleted || !row.data ? [] : [row.data]),
+      deletedSamples: page.filter(row => row.deleted).map(({ id, type }) => ({ id, type })),
+      cursor: last ? Buffer.from(JSON.stringify({ revision: last.revision, id: last.id, type: last.type })).toString('base64url')
+        : input.cursor ?? null,
+      hasMore: parsed.length > input.limit
+    };
   }
 
   async status(now = new Date()) {

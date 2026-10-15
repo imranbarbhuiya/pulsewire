@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS samples (
 );
 CREATE INDEX IF NOT EXISTS samples_history ON samples (timestamp, id) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS samples_latest ON samples (type, timestamp DESC, id DESC) WHERE NOT deleted;
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS samples_changes ON samples (revision, id, type);
 
 CREATE TABLE IF NOT EXISTS events (
   sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -59,7 +61,9 @@ DECLARE
   existing_hash text;
   changed_types jsonb;
   event_data jsonb;
+  new_revision bigint := 0;
 BEGIN
+  PERFORM id FROM delivery_gate WHERE id FOR UPDATE;
   INSERT INTO batches(id, digest, sync_timestamp, timezone, enabled_metrics)
   VALUES(batch_id, body_hash, (payload->>'syncTimestamp')::timestamptz,
          payload->>'deviceTimezone', payload->'enabledMetrics')
@@ -69,24 +73,27 @@ BEGIN
     RETURN jsonb_build_object('duplicate', true, 'conflict', existing_hash <> body_hash);
   END IF;
 
-  INSERT INTO samples(type, id, timestamp, data)
-  SELECT item->>'type', (item->>'id')::uuid, (item->>'timestamp')::timestamptz, item
-  FROM jsonb_array_elements(payload->'samples') item
-  ON CONFLICT (type, id) DO UPDATE SET timestamp = EXCLUDED.timestamp, data = EXCLUDED.data
-  WHERE NOT samples.deleted;
-
-  INSERT INTO samples(type, id, deleted)
-  SELECT item->>'type', (item->>'id')::uuid, true
-  FROM jsonb_array_elements(payload->'deletedSamples') item
-  ON CONFLICT (type, id) DO UPDATE SET deleted = true, data = NULL, timestamp = NULL;
-
   IF jsonb_array_length(payload->'samples') + jsonb_array_length(payload->'deletedSamples') > 0 THEN
     SELECT jsonb_agg(DISTINCT item->>'type') INTO changed_types
     FROM jsonb_array_elements((payload->'samples') || (payload->'deletedSamples')) item;
     event_data := jsonb_build_object('batchId', batch_id, 'metrics', changed_types,
       'sampleCount', jsonb_array_length(payload->'samples'),
       'deletionCount', jsonb_array_length(payload->'deletedSamples'));
-    INSERT INTO events(id, data) VALUES(batch_id, event_data);
+    INSERT INTO events(id, data) VALUES(batch_id, event_data) RETURNING sequence INTO new_revision;
+  END IF;
+
+  INSERT INTO samples(type, id, timestamp, data, revision)
+  SELECT item->>'type', (item->>'id')::uuid, (item->>'timestamp')::timestamptz, item, new_revision
+  FROM jsonb_array_elements(payload->'samples') item
+  ON CONFLICT (type, id) DO UPDATE SET timestamp = EXCLUDED.timestamp, data = EXCLUDED.data, revision = EXCLUDED.revision
+  WHERE NOT samples.deleted;
+
+  INSERT INTO samples(type, id, deleted, revision)
+  SELECT item->>'type', (item->>'id')::uuid, true, new_revision
+  FROM jsonb_array_elements(payload->'deletedSamples') item
+  ON CONFLICT (type, id) DO UPDATE SET deleted = true, data = NULL, timestamp = NULL, revision = EXCLUDED.revision;
+
+  IF new_revision > 0 THEN
     IF grok_enabled THEN
       INSERT INTO deliveries(event_id, target) VALUES(batch_id, 'grok');
     END IF;

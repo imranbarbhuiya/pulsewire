@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { filters, historyQuery, metrics, subscription } from './contracts.js';
+import { changesQuery, filters, historyQuery, metrics, subscription } from './contracts.js';
 import { callbackURL, encryptSecret, verifyCallback, type Config } from './delivery.js';
 import type { Store } from './store.js';
 
@@ -39,6 +39,21 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
       const result = { ...await store.status(), supportedMetrics: metrics,
         derivedScores: { stress: 'Not exported; Slack HRV strain is separate', energy: 'No energy-level estimate; Active Energy is measured energy burned' } };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    });
+    server.registerTool('get_health_changes', {
+      description: 'Incremental health sync by upload revision, including late-arriving old measurements and deletions. First call without cursor reads all retained state. Apply samples by type/UUID, remove deletedSamples, save returned cursor after processing, and continue while hasMore. Keep metrics unchanged for a cursor. Intermediate versions may coalesce into the current state.',
+      inputSchema: changesQuery,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      try {
+        const result = await store.changes(input);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      } catch (error) {
+        if (error instanceof SyntaxError || error instanceof z.ZodError) {
+          return { isError: true, content: [{ type: 'text', text: 'Invalid changes cursor' }] };
+        }
+        throw error;
+      }
     });
 
     if (config.MCP_EVENTS_ENABLED === 'true') {
