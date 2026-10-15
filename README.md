@@ -1,8 +1,10 @@
 # Pulsewire
 
-A minimal, privacy-first iPhone app that syncs selected Apple Health data to your own webhook endpoint.
+A minimal, privacy-first iPhone app that syncs selected Apple Health (HealthKit) data to your own webhook endpoint.
 
 **No accounts. No analytics. No ads. No third-party SDKs. Your data goes directly to your webhook.**
+
+Built for personal use and self-hosted health tracking. Designed for TestFlight distribution among friends and family, not for public App Store release.
 
 ## What It Does
 
@@ -99,62 +101,68 @@ The app sends:
 - `Content-Type: application/json`
 - POST request to your webhook URL
 
-## Setup
+## Getting Started
 
 ### Prerequisites
 
-- macOS with Xcode 16+
-- Apple Developer account (for TestFlight distribution)
-- iOS 18+ device for testing
+- **macOS** with Xcode 16+ and iOS 18 SDK
+- **Apple Developer account** (free tier works for personal testing, paid account needed for TestFlight distribution)
+- **iOS 18+ device** for testing (HealthKit requires physical hardware)
 
-### Configure Bundle ID and Team ID
+### Building from Source
 
-1. Open `Config/Debug.xcconfig` and `Config/Release.xcconfig`
-2. Set your Bundle ID:
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/imranbarbhuiya/pulsewire.git
+   cd pulsewire
+   ```
+
+2. **Install XcodeGen** (if not already installed)
+   ```bash
+   brew install xcodegen
+   ```
+
+3. **Configure your Bundle ID and Team ID**
+   
+   Edit both `Config/Debug.xcconfig` and `Config/Release.xcconfig`:
+   
    ```
    BUNDLE_ID = com.yourname.pulsewire
-   ```
-3. Set your Team ID (from Apple Developer portal):
-   ```
    TEAM_ID = ABC123XYZ0
    ```
+   
+   - **Bundle ID**: Choose a unique identifier (e.g., `com.yourname.pulsewire`)
+   - **Team ID**: Find yours at [Apple Developer Portal](https://developer.apple.com/account) → Membership → Team ID
 
-### Generate Xcode Project
+4. **Generate Xcode project**
+   ```bash
+   xcodegen generate
+   ```
 
-```bash
-# Install XcodeGen if needed
-brew install xcodegen
+5. **Open in Xcode**
+   ```bash
+   open Pulsewire.xcodeproj
+   ```
 
-# Generate project
-xcodegen generate
+6. **Generate app icon** (optional - required for distribution)
+   
+   The source SVG is at `Design/AppIcon.svg`. Generate the PNG:
+   
+   ```bash
+   # Using ImageMagick
+   magick Design/AppIcon.svg -resize 1024x1024 \
+     Pulsewire/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+   
+   # Or export manually from any design tool at 1024x1024px
+   ```
+   
+   Xcode will automatically generate all required icon sizes from the 1024x1024 image.
 
-# Open in Xcode
-open Pulsewire.xcodeproj
-```
-
-Or manually create an Xcode project using the included `project.yml` spec.
-
-### Generate App Icon
-
-The source SVG is at `Design/AppIcon.svg` (a pulse wave transitioning to a signal wire).
-
-Generate the 1024x1024 PNG:
-
-```bash
-# Using ImageMagick
-magick Design/AppIcon.svg -resize 1024x1024 Pulsewire/Assets.xcassets/AppIcon.appiconset/icon-1024.png
-
-# Or export manually from any design tool at 1024x1024
-```
-
-Xcode will automatically generate all required icon sizes.
-
-### Build and Run
-
-1. Open `Pulsewire.xcodeproj` in Xcode
-2. Select your development team in Signing & Capabilities
-3. Build and run on your device (Cmd+R)
-4. Grant HealthKit permissions when prompted
+7. **Build and run**
+   - In Xcode, select your development team in "Signing & Capabilities"
+   - Connect your iOS device
+   - Press Cmd+R to build and run
+   - Grant HealthKit permissions when prompted
 
 ## TestFlight Distribution
 
@@ -337,13 +345,17 @@ Or Cmd+U in Xcode.
 
 ## License
 
-MIT License - see LICENSE file for details.
+MIT License - see [LICENSE](LICENSE) file for details.
 
-This is personal-use software. No warranty provided. Use at your own risk.
+Copyright (c) 2024 imranbarbhuiya
+
+This software is provided "as is", without warranty of any kind. Use at your own risk.
 
 ## Contributing
 
-This is a personal project not accepting contributions. Feel free to fork for your own use.
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+This project is open source under the MIT License. Feel free to fork and modify for your own use.
 
 ---
 
