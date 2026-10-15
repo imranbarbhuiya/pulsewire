@@ -1,144 +1,88 @@
 import Foundation
 import HealthKit
-import Combine
+import Observation
 
 @MainActor
-class HealthKitManager: ObservableObject {
+@Observable
+final class HealthKitManager {
     static let shared = HealthKitManager()
-    
-    private let healthStore = HKHealthStore()
-    @Published var isAuthorized = false
-    @Published var authorizationError: String?
-    
-    private var observers: [HKObserverQuery] = []
-    private let anchorKey = "healthkit.anchors"
-    
-    private init() {}
-    
-    var isHealthKitAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
-    }
-    
-    func requestAuthorization(for metrics: Set<HealthMetric>) async {
-        guard isHealthKitAvailable else {
-            authorizationError = "HealthKit is not available on this device"
+    private let store = HKHealthStore()
+    private var observers: [HealthMetric: HKObserverQuery] = [:]
+    var authorizationError: String?
+    var isRequestingAuthorization = false
+    var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
+
+    func requestAuthorization() async {
+        guard isAvailable else {
+            authorizationError = "Health data is unavailable on this device."
             return
         }
-        
-        let sampleTypes = Set(metrics.compactMap { $0.sampleType })
-        
+        isRequestingAuthorization = true
+        defer { isRequestingAuthorization = false }
         do {
-            try await healthStore.requestAuthorization(toShare: [], read: sampleTypes)
-            isAuthorized = true
-            authorizationError = nil
-            
-            for metric in metrics {
-                enableBackgroundDelivery(for: metric)
-                setupObserver(for: metric)
-            }
+            let metrics = enabledMetrics
+            guard !metrics.isEmpty else { return }
+            try await store.requestAuthorization(toShare: [], read: Set(metrics.map(\.sampleType)))
+            await updateObservers()
         } catch {
-            authorizationError = "Failed to authorize: \(error.localizedDescription)"
-            isAuthorized = false
+            authorizationError = error.localizedDescription
         }
     }
-    
-    func fetchSamples(for metric: HealthMetric, since: Date) async throws -> [HKSample] {
-        guard let sampleType = metric.sampleType else { return [] }
-        
-        let predicate = HKQuery.predicateForSamples(withStart: since, end: Date(), options: .strictStartDate)
-        
-        let anchor = loadAnchor(for: metric)
-        
+
+    var enabledMetrics: [HealthMetric] {
+        HealthMetric.allCases.filter { AppSettings.shared.enabledMetrics.contains($0.rawValue) }
+    }
+
+    func updateObservers() async {
+        guard isAvailable else { return }
+        authorizationError = nil
+        for metric in HealthMetric.allCases {
+            let type = metric.sampleType
+            do {
+                if enabledMetrics.contains(metric) {
+                    if observers[metric] == nil {
+                        let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
+                            // HealthKit permits completion on any queue, but its callback lacks Sendable.
+                            nonisolated(unsafe) let finish = completion
+                            Task { @MainActor in
+                                defer { finish() }
+                                guard error == nil else { return }
+                                try? await SyncManager.shared.syncNow()
+                            }
+                        }
+                        observers[metric] = query
+                        store.execute(query)
+                    }
+                    try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
+                } else {
+                    if let query = observers.removeValue(forKey: metric) {
+                        store.stop(query)
+                        try await store.disableBackgroundDelivery(for: type)
+                    }
+                }
+            } catch {
+                authorizationError = "Background delivery: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    struct Batch {
+        let samples: [HKSample]
+        let deleted: [HKDeletedObject]
+        let anchor: HKQueryAnchor
+    }
+
+    func fetch(_ metric: HealthMetric, anchor: HKQueryAnchor?) async throws -> Batch {
+        let type = metric.sampleType
         return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: sampleType,
-                predicate: predicate,
-                anchor: anchor,
-                limit: HKObjectQueryNoLimit
-            ) { [weak self] query, samples, deletedObjects, newAnchor, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                
-                if let newAnchor = newAnchor {
-                    self?.saveAnchor(newAnchor, for: metric)
-                }
-                
-                continuation.resume(returning: samples ?? [])
+            let query = HKAnchoredObjectQuery(type: type, predicate: nil, anchor: anchor, limit: 500) {
+                _, samples, deleted, newAnchor, error in
+                if let error { continuation.resume(throwing: error) }
+                else if let newAnchor {
+                    continuation.resume(returning: Batch(samples: samples ?? [], deleted: deleted ?? [], anchor: newAnchor))
+                } else { continuation.resume(throwing: SyncError.unavailable) }
             }
-            
-            healthStore.execute(query)
+            store.execute(query)
         }
-    }
-    
-    func fetchAllEnabledMetrics(since: Date) async throws -> [String: [HKSample]] {
-        let settings = AppSettings.shared
-        let enabledMetrics = HealthMetric.allCases.filter { settings.enabledMetrics.contains($0.rawValue) }
-        
-        var results: [String: [HKSample]] = [:]
-        
-        for metric in enabledMetrics {
-            let samples = try await fetchSamples(for: metric, since: since)
-            if !samples.isEmpty {
-                results[metric.rawValue] = samples
-            }
-        }
-        
-        return results
-    }
-    
-    private func enableBackgroundDelivery(for metric: HealthMetric) {
-        guard let sampleType = metric.sampleType else { return }
-        
-        healthStore.enableBackgroundDelivery(for: sampleType, frequency: .immediate) { success, error in
-            if let error = error {
-                print("Failed to enable background delivery for \(metric.rawValue): \(error.localizedDescription)")
-            }
-        }
-    }
-    
-    private func setupObserver(for metric: HealthMetric) {
-        guard let sampleType = metric.sampleType else { return }
-        
-        let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { [weak self] query, completionHandler, error in
-            if let error = error {
-                print("Observer query error for \(metric.rawValue): \(error.localizedDescription)")
-                completionHandler()
-                return
-            }
-            
-            Task { @MainActor in
-                await SyncManager.shared.triggerSync()
-            }
-            
-            completionHandler()
-        }
-        
-        healthStore.execute(query)
-        observers.append(query)
-    }
-    
-    func disableBackgroundDelivery(for metric: HealthMetric) {
-        guard let sampleType = metric.sampleType else { return }
-        healthStore.disableBackgroundDelivery(for: sampleType) { _, _ in }
-    }
-    
-    private func loadAnchor(for metric: HealthMetric) -> HKQueryAnchor? {
-        guard let data = UserDefaults.standard.data(forKey: anchorKey(for: metric)) else {
-            return nil
-        }
-        
-        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data)
-    }
-    
-    private func saveAnchor(_ anchor: HKQueryAnchor, for metric: HealthMetric) {
-        if let data = try? NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true) {
-            UserDefaults.standard.set(data, forKey: anchorKey(for: metric))
-        }
-    }
-    
-    private func anchorKey(for metric: HealthMetric) -> String {
-        "\(anchorKey).\(metric.rawValue)"
     }
 }

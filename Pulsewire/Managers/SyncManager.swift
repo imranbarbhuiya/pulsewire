@@ -1,186 +1,142 @@
 import Foundation
-import HealthKit
+import Observation
 
 @MainActor
-class SyncManager: ObservableObject {
+@Observable
+final class SyncManager {
     static let shared = SyncManager()
-    
-    @Published var isSyncing = false
-    @Published var syncProgress: String = ""
-    
-    private let outboxDirectory: URL
-    private var syncTask: Task<Void, Never>?
-    
-    private init() {
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.outboxDirectory = documentsPath.appendingPathComponent("Outbox", isDirectory: true)
-        
-        try? FileManager.default.createDirectory(at: outboxDirectory, withIntermediateDirectories: true)
+    var isSyncing = false
+    var syncProgress = ""
+    private var syncRequested = false
+    private var activeSync: Task<Void, Error>?
+    private let session: URLSession
+    private let storeFile: URL
+    private let token: @MainActor () throws -> String?
+
+    init(session: URLSession = .shared, storeFile: URL = URL.applicationSupportDirectory.appending(path: "Sync/state.json"),
+         token: @escaping @MainActor () throws -> String? = { try AppSettings.shared.authToken }) {
+        self.token = token
+        self.session = session
+        self.storeFile = storeFile
     }
-    
-    func triggerSync() async {
-        guard !isSyncing else {
-            print("Sync already in progress")
-            return
+
+    func syncNow() async throws {
+        if let activeSync {
+            syncRequested = true
+            return try await activeSync.value
         }
-        
-        syncTask?.cancel()
-        syncTask = Task {
-            await performSync()
+        let task = Task {
+            repeat {
+                syncRequested = false
+                try await performSync()
+            } while syncRequested
         }
-        
-        await syncTask?.value
+        activeSync = task
+        defer { activeSync = nil }
+        try await task.value
     }
-    
-    func syncNow() async {
-        await triggerSync()
-    }
-    
-    private func performSync() async {
-        guard AppSettings.shared.isConfigured else {
-            await updateSyncStatus("Not configured")
-            return
-        }
-        
+
+    private func performSync() async throws {
         isSyncing = true
-        syncProgress = "Starting sync..."
-        
-        do {
-            syncProgress = "Fetching health data..."
-            
-            let since = AppSettings.shared.lastSyncDate ?? Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-            let samples = try await HealthKitManager.shared.fetchAllEnabledMetrics(since: since)
-            
-            if samples.isEmpty {
-                syncProgress = "No new data"
-                await updateSyncStatus("No new data to sync")
-                try? await Task.sleep(for: .seconds(1))
-                isSyncing = false
-                syncProgress = ""
-                return
-            }
-            
-            syncProgress = "Building payload..."
-            let payload = SyncPayload.build(from: samples)
-            
-            syncProgress = "Uploading to webhook..."
-            try await uploadPayload(payload)
-            
-            AppSettings.shared.lastSyncDate = Date()
-            await updateSyncStatus("Synced \(samples.values.flatMap { $0 }.count) samples")
-            
-            syncProgress = "Sync complete"
-            try? await Task.sleep(for: .seconds(1))
-            
-        } catch {
-            await updateSyncStatus("Sync failed: \(error.localizedDescription)")
-            syncProgress = "Sync failed"
-            try? await Task.sleep(for: .seconds(2))
-        }
-        
-        isSyncing = false
-        syncProgress = ""
-    }
-    
-    private func uploadPayload(_ payload: SyncPayload) async throws {
+        defer { isSyncing = false; syncProgress = "" }
         let settings = AppSettings.shared
-        
-        guard let url = URL(string: settings.webhookURL) else {
-            throw SyncError.invalidURL
+        do {
+            guard let endpoint = settings.endpoint else { throw SyncError.notConfigured }
+            guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
+            let store = try SyncStore(file: storeFile)
+            if let pending = store.pending,
+               pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
+                try store.discardPending()
+            }
+            var count = 0
+            if let pending = store.pending {
+                let payload = try JSONDecoder().decode(SyncPayload.self, from: pending.body)
+                count = payload.samples.count + payload.deletedSamples.count
+            }
+            syncProgress = "Sending queued data…"
+            try await deliverPending(store)
+            guard HealthKitManager.shared.isAvailable else { throw SyncError.unavailable }
+            for metric in HealthKitManager.shared.enabledMetrics {
+                var hasMore = true
+                while hasMore {
+                    try Task.checkCancellation()
+                    guard settings.endpoint == endpoint,
+                          settings.enabledMetrics.contains(metric.rawValue) else { break }
+                    syncProgress = "Reading \(metric.rawValue)…"
+                    let batch = try await HealthKitManager.shared.fetch(metric, anchor: store.anchor(for: metric.rawValue))
+                    let changes = batch.samples.count + batch.deleted.count
+                    var payload = SyncPayload.build(from: [metric.rawValue: batch.samples])
+                    payload.deletedSamples = batch.deleted.map { .init(id: $0.uuid, type: metric.rawValue) }
+                    let pending = SyncStore.Pending(id: UUID(), endpoint: endpoint, metrics: [metric.rawValue],
+                        body: try JSONEncoder().encode(payload),
+                        anchors: [metric.rawValue: try SyncStore.archive(batch.anchor)])
+                    try store.enqueue(pending)
+                    if changes == 0 { try store.acknowledge() }
+                    else {
+                        syncProgress = "Sending \(metric.rawValue)…"
+                        try await deliverPending(store)
+                    }
+                    count += changes
+                    hasMore = changes >= 500
+                }
+            }
+            settings.lastSyncDate = Date()
+            settings.lastSyncStatus = count == 0 ? "Up to date. No new readable data." : "Sent \(count) changes."
+        } catch {
+            settings.lastSyncStatus = error.localizedDescription
+            throw error
         }
-        
-        guard url.scheme == "https" else {
-            throw SyncError.insecureURL
-        }
-        
-        var request = URLRequest(url: url)
+    }
+
+    func deliverPending(_ store: SyncStore) async throws {
+        guard let pending = store.pending else { return }
+        try await upload(body: pending.body, to: pending.endpoint, id: pending.id)
+        try store.acknowledge()
+    }
+
+    private func upload(body: Data, to endpoint: URL, id: UUID) async throws {
+        var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        
-        if let token = settings.authToken {
+        request.setValue(id.uuidString, forHTTPHeaderField: "Idempotency-Key")
+        if let token = try token() {
             request.setValue(token, forHTTPHeaderField: "X-Pulsewire-Token")
         }
-        
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        request.httpBody = try encoder.encode(payload)
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw SyncError.invalidResponse
-        }
-        
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let errorBody = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw SyncError.serverError(code: httpResponse.statusCode, message: errorBody)
-        }
+        // Redirects must not forward health data or credentials to another endpoint.
+        let (_, response) = try await session.data(for: request, delegate: NoRedirects())
+        guard let http = response as? HTTPURLResponse else { throw SyncError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw SyncError.server(http.statusCode) }
     }
-    
+
     func sendTestPayload() async throws {
-        guard AppSettings.shared.isConfigured else {
-            throw SyncError.notConfigured
-        }
-        
-        let testPayload = createTestPayload()
-        try await uploadPayload(testPayload)
+        guard let endpoint = AppSettings.shared.endpoint else { throw SyncError.notConfigured }
+        let now = ISO8601DateFormatter().string(from: Date())
+        let payload = SyncPayload(deviceTimezone: TimeZone.current.identifier, syncTimestamp: now,
+            samples: [.init(type: "Steps", timestamp: now, endTimestamp: nil, value: 1234, unit: "count", metadata: ["test": "true"])])
+        try await upload(body: JSONEncoder().encode(payload), to: endpoint, id: UUID())
     }
-    
-    private func createTestPayload() -> SyncPayload {
-        let iso8601 = ISO8601DateFormatter()
-        let now = Date()
-        
-        let testSamples = [
-            SyncPayload.HealthSample(
-                type: "Heart Rate",
-                timestamp: iso8601.string(from: now.addingTimeInterval(-3600)),
-                endTimestamp: nil,
-                value: 72.0,
-                unit: "count/min",
-                metadata: nil
-            ),
-            SyncPayload.HealthSample(
-                type: "Steps",
-                timestamp: iso8601.string(from: now.addingTimeInterval(-1800)),
-                endTimestamp: iso8601.string(from: now),
-                value: 1234.0,
-                unit: "count",
-                metadata: nil
-            )
-        ]
-        
-        return SyncPayload(
-            deviceTimezone: TimeZone.current.identifier,
-            syncTimestamp: iso8601.string(from: now),
-            dailySummaries: nil,
-            samples: testSamples
-        )
-    }
-    
-    private func updateSyncStatus(_ status: String) async {
-        AppSettings.shared.lastSyncStatus = status
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
 enum SyncError: LocalizedError {
-    case invalidURL
-    case insecureURL
-    case invalidResponse
-    case serverError(code: Int, message: String)
-    case notConfigured
-    
+    case notConfigured, noMetrics, unavailable, invalidResponse
+    case server(Int)
+
     var errorDescription: String? {
         switch self {
-        case .invalidURL:
-            return "Invalid webhook URL"
-        case .insecureURL:
-            return "Webhook URL must use HTTPS"
-        case .invalidResponse:
-            return "Invalid response from server"
-        case .serverError(let code, let message):
-            return "Server error (\(code)): \(message)"
-        case .notConfigured:
-            return "Webhook not configured"
+        case .notConfigured: "Enter a valid HTTPS webhook URL in Settings."
+        case .noMetrics: "Enable at least one metric to sync."
+        case .unavailable: "Health data is unavailable. Unlock your iPhone and try again."
+        case .invalidResponse: "The webhook returned an invalid response."
+        case .server(let code): "Webhook returned HTTP \(code). Check Settings and try again."
         }
     }
 }

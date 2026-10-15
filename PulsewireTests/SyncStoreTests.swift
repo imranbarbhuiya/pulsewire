@@ -1,0 +1,60 @@
+import Testing
+import HealthKit
+@testable import Pulsewire
+
+@MainActor
+struct SyncStoreTests {
+    @Test func anchorsAdvanceOnlyAfterAcknowledgementAndSurviveRelaunch() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let store = try SyncStore(file: file)
+        #expect(try store.anchor(for: "Steps") == nil)
+        let anchor = HKQueryAnchor(fromValue: 42)
+        let bytes = try SyncStore.archive(anchor)
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        let pending = SyncStore.Pending(id: UUID(), endpoint: endpoint, metrics: ["Steps"], body: Data("{}".utf8), anchors: ["Steps": bytes])
+        try store.enqueue(pending)
+        let reopened = try SyncStore(file: file)
+        #expect(reopened.pending?.id == pending.id)
+        #expect(try reopened.anchor(for: "Steps") == nil)
+        try reopened.acknowledge()
+        let acknowledged = try SyncStore(file: file)
+        #expect(acknowledged.pending == nil)
+        #expect(try acknowledged.anchor(for: "Steps") == anchor)
+        #expect(try acknowledged.anchor(for: "Heart Rate") == nil)
+    }
+
+    @Test func discardingUnsentDataDoesNotAdvanceAnchors() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let store = try SyncStore(file: file)
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Steps"], body: Data(), anchors: ["Steps": SyncStore.archive(HKQueryAnchor(fromValue: 5))]))
+        try store.discardPending()
+        #expect(try SyncStore(file: file).pending == nil)
+        #expect(try store.anchor(for: "Steps") == nil)
+    }
+
+    @Test func corruptStateFailsWithoutOverwriting() throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = Data("corrupt".utf8)
+        try bytes.write(to: file)
+        #expect(throws: (any Error).self) { try SyncStore(file: file) }
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
+    @Test func failedSavePreservesInMemoryState() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data().write(to: folder)
+        let store = try SyncStore(file: folder.appending(path: "state.json"))
+        let endpoint = try #require(URL(string: "https://example.invalid"))
+        #expect(throws: (any Error).self) {
+            try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: [], body: Data(), anchors: [:]))
+        }
+        #expect(store.pending == nil)
+    }
+}

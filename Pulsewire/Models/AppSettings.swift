@@ -1,23 +1,24 @@
 import Foundation
-import Combine
+import Observation
 
 @MainActor
-class AppSettings: ObservableObject {
+@Observable
+final class AppSettings {
     static let shared = AppSettings()
     
-    @Published var webhookURL: String {
+    var webhookURL: String {
         didSet {
             UserDefaults.standard.set(webhookURL, forKey: "webhookURL")
         }
     }
     
-    @Published var enabledMetrics: Set<String> {
+    var enabledMetrics: Set<String> {
         didSet {
             UserDefaults.standard.set(Array(enabledMetrics), forKey: "enabledMetrics")
         }
     }
     
-    @Published var lastSyncDate: Date? {
+    var lastSyncDate: Date? {
         didSet {
             if let date = lastSyncDate {
                 UserDefaults.standard.set(date, forKey: "lastSyncDate")
@@ -27,27 +28,25 @@ class AppSettings: ObservableObject {
         }
     }
     
-    @Published var lastSyncStatus: String {
+    var lastSyncStatus: String {
         didSet {
             UserDefaults.standard.set(lastSyncStatus, forKey: "lastSyncStatus")
         }
     }
     
-    var authToken: String? {
-        get { KeychainHelper.shared.retrieve(key: "authToken") }
-        set {
-            if let token = newValue, !token.isEmpty {
-                KeychainHelper.shared.store(key: "authToken", value: token)
-            } else {
-                KeychainHelper.shared.delete(key: "authToken")
-            }
-        }
-    }
-    
+    var authToken: String? { get throws { try KeychainHelper.shared.retrieve(key: "authToken") } }
+
     var isConfigured: Bool {
-        !webhookURL.isEmpty && webhookURL.hasPrefix("https://")
+        endpoint != nil
     }
     
+    var endpoint: URL? {
+        guard let url = URL(string: webhookURL), url.scheme == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.fragment == nil else { return nil }
+        return url
+    }
+
     private init() {
         self.webhookURL = UserDefaults.standard.string(forKey: "webhookURL") ?? ""
         self.enabledMetrics = Set(UserDefaults.standard.array(forKey: "enabledMetrics") as? [String] ?? [])

@@ -18,7 +18,7 @@ enum HealthMetric: String, CaseIterable, Identifiable {
     
     var id: String { rawValue }
     
-    var sampleType: HKSampleType? {
+    var sampleType: HKSampleType {
         switch self {
         case .sleepAnalysis:
             return HKCategoryType(.sleepAnalysis)
