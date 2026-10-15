@@ -350,3 +350,55 @@ test('cleanup removes old event metadata and expired subscription credentials bu
   assert.equal((await store.status()).pendingDeliveries, 0);
   assert.equal((await db.query('SELECT * FROM subscriptions')).rows.length, 0);
 });
+
+test('phone estimates persist unchanged, wake Grok and appear even with an unchanged changes cursor', async () => {
+  const now = new Date();
+  const measuredAt = new Date(now.getTime() - 60_000).toISOString();
+  const snapshot = {
+    algorithm: 'pulsewire-wellness-v1', calculatedAt: now.toISOString(),
+    stress: { value: 62, measuredAt, validUntil: new Date(now.getTime() + 60_000).toISOString(), confidence: 'medium' },
+    energy: { value: 48, measuredAt, validUntil: new Date(now.getTime() + 60_000).toISOString(), confidence: 'low' },
+    state: 'ready', baselineDays: 14, context: [], inputMetrics: ['Sleep Analysis', 'HRV (RMSSD)']
+  };
+  await ingest();
+  const cursor = (await store.changes({ metrics: [], limit: 100 })).cursor;
+  assert.ok(cursor);
+  const input = payload.parse({ ...body(), samples: [], estimates: snapshot });
+  const id = randomUUID();
+  await ingest(input, id);
+  await ingest(input, id);
+  const changes = await store.changes({ metrics: [], limit: 100, cursor });
+  assert.deepEqual(changes.samples, []);
+  assert.equal(changes.cursor, cursor);
+  assert.deepEqual(changes.estimates?.stress, snapshot.stress);
+  assert.deepEqual(changes.estimates?.energy, snapshot.energy);
+  const event = (await store.claim(60))[0];
+  assert.equal(event?.event.data.estimatesUpdated, true);
+  const handle = app();
+  const latest = await rpcBody(await handle(rpc('tools/call', { name: 'get_latest_health', arguments: {} })));
+  assert.equal(latest.result.structuredContent.sync.estimates.energy.value, 48);
+  const status = await rpcBody(await handle(rpc('tools/call', { name: 'get_sync_status', arguments: {} })));
+  assert.equal(status.result.structuredContent.estimates.stress.value, 62);
+  const expired = await store.estimates(new Date(now.getTime() + 60_001));
+  assert.equal(expired?.stress, null);
+  assert.equal(expired?.energy, null);
+  assert.equal(expired?.stale, true);
+  await ingest(payload.parse({ ...input, estimates: { ...snapshot, calculatedAt: new Date(now.getTime() - 1000).toISOString(), stress: { ...snapshot.stress, value: 99 } } }));
+  assert.equal((await store.estimates())?.stress?.value, 62);
+  await ingest(payload.parse({ ...input, estimates: { ...snapshot, calculatedAt: new Date(now.getTime() + 1000).toISOString(), stress: null, energy: null, state: 'unavailable' } }));
+  assert.equal((await store.estimates())?.stress, null);
+  assert.equal((await store.estimates())?.energy, null);
+});
+
+test('estimate validation rejects invented ranges, activity stress and invalid timestamps', async () => {
+  const snapshot = { algorithm: 'pulsewire-wellness-v1', calculatedAt: date, state: 'ready', baselineDays: 7,
+    context: [], inputMetrics: [], stress: { value: 50, measuredAt: date, validUntil: '2026-01-01T13:00:00Z', confidence: 'low' } };
+  const handle = app();
+  for (const stress of [{ ...snapshot.stress, value: 101 }, { ...snapshot.stress, value: -1 },
+    { ...snapshot.stress, validUntil: '2026-01-02T13:00:00Z' },
+    { ...snapshot.stress, measuredAt: '2026-01-01T12:30:00Z' }]) {
+    assert.equal((await handle(request('/api/health', { ...body(), estimates: { ...snapshot, stress } }))).status, 400);
+  }
+  assert.equal((await handle(request('/api/health', { ...body(), estimates: { ...snapshot, state: 'active' } }))).status, 400);
+  assert.equal((await store.status()).sampleCount, 0);
+});

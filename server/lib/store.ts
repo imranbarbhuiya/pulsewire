@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { sample, metric, type ChangesQuery, type HistoryQuery, type Payload, timestamp } from './contracts.js';
+import { estimates, sample, metric, type ChangesQuery, type HistoryQuery, type Payload, timestamp } from './contracts.js';
 
 export type Query = (sql: string, values?: unknown[]) => Promise<unknown[]>;
 const event = z.object({ eventId: z.uuid(), name: z.literal('health.updated'), timestamp,
-  data: z.object({ batchId: z.uuid(), metrics: z.array(z.string()), sampleCount: z.number(), deletionCount: z.number() }),
+  data: z.object({ batchId: z.uuid(), metrics: z.array(z.string()), sampleCount: z.number(), deletionCount: z.number(), estimatesUpdated: z.boolean().optional() }),
   cursor: z.null() });
 const delivery = z.object({ event_id: z.uuid(), target: z.string(), attempts: z.number(), lease: z.uuid(),
   url: z.string().nullable(), secret: z.string().nullable(), event });
@@ -24,6 +24,17 @@ export class Store {
       WHERE NOT deleted AND ($1::jsonb = '[]'::jsonb OR $1::jsonb ? type)
       ORDER BY type, timestamp DESC, id DESC`, [JSON.stringify(types)]);
     return rows.map(row => z.object({ data: sample }).parse(row).data);
+  }
+
+  async estimates(now = new Date()) {
+    const rows = await this.query(`SELECT estimates FROM batches WHERE estimates IS NOT NULL
+      ORDER BY (estimates->>'calculatedAt')::timestamptz DESC, received_at DESC LIMIT 1`);
+    if (!rows.length) return null;
+    const value = z.object({ estimates }).parse(rows[0]).estimates;
+    const current = (score: typeof value.stress) => score && Date.parse(score.validUntil) > now.getTime() ? score : null;
+    return { ...value, stress: current(value.stress), energy: current(value.energy),
+      stale: !current(value.stress) && !current(value.energy),
+      note: 'Personal heuristic estimates, not Welltory scores or measured psychological stress. Scores match the phone snapshot; do not recalculate them.' };
   }
 
   async history(input: HistoryQuery) {
@@ -61,7 +72,8 @@ export class Store {
       deletedSamples: page.filter(row => row.deleted).map(({ id, type }) => ({ id, type })),
       cursor: last ? Buffer.from(JSON.stringify({ revision: last.revision, id: last.id, type: last.type })).toString('base64url')
         : input.cursor ?? null,
-      hasMore: parsed.length > input.limit
+      hasMore: parsed.length > input.limit,
+      estimates: await this.estimates()
     };
   }
 
@@ -79,7 +91,7 @@ export class Store {
       enabledMetrics: z.array(z.string()).nullable(), sampleCount: z.number(),
       pendingDeliveries: z.number(), failedDeliveries: z.number()
     }) }).parse(rows[0]).status;
-    return { ...result, stale: !result.lastReceivedAt || now.getTime() - Date.parse(result.lastReceivedAt) > 90 * 60_000,
+    return { ...result, estimates: await this.estimates(now), stale: !result.lastReceivedAt || now.getTime() - Date.parse(result.lastReceivedAt) > 90 * 60_000,
       freshnessNote: 'Upload freshness is not measurement freshness. Check each sample timestamp. Missing data does not prove HealthKit permission was granted or denied.' };
   }
 

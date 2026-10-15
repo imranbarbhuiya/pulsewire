@@ -11,9 +11,29 @@ export const sample = z.object({
   unit: z.string().max(64).nullish(),
   metadata: z.record(z.string().max(128), z.string().max(1024)).nullish()
 });
+export const estimateScore = z.object({
+  value: z.number().int().min(0).max(100), measuredAt: timestamp, validUntil: timestamp,
+  confidence: z.enum(['low', 'medium', 'high'])
+}).refine(value => Date.parse(value.validUntil) > Date.parse(value.measuredAt)
+  && Date.parse(value.validUntil) - Date.parse(value.measuredAt) <= 90 * 60_000, 'Invalid estimate validity');
+export const estimates = z.object({
+  algorithm: z.literal('pulsewire-wellness-v1'), calculatedAt: timestamp,
+  stress: estimateScore.nullish(), energy: estimateScore.nullish(),
+  state: z.enum(['ready', 'active', 'calibrating', 'unavailable']),
+  baselineDays: z.number().int().min(0).max(29),
+  context: z.array(z.string().max(256)).max(10), inputMetrics: z.array(metric).max(metrics.length)
+}).superRefine((value, ctx) => {
+  for (const score of [value.stress, value.energy]) {
+    if (score && Date.parse(score.measuredAt) > Date.parse(value.calculatedAt)) {
+      ctx.addIssue({ code: 'custom', message: 'Estimate measurement is after calculation' });
+    }
+  }
+  if (value.state === 'active' && value.stress) ctx.addIssue({ code: 'custom', message: 'Active stress must be unavailable' });
+});
 export const payload = z.object({
   version: z.literal(1), deviceTimezone: z.string().min(1).max(128), syncTimestamp: timestamp,
   enabledMetrics: z.array(metric).max(metrics.length).optional(),
+  estimates: estimates.optional(),
   samples: z.array(sample.extend({ id: z.uuid().optional() })).max(500),
   deletedSamples: z.array(z.object({ id: z.uuid(), type: metric })).max(500).default([])
 }).superRefine((body, ctx) => {

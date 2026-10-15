@@ -9,7 +9,7 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
   return createMcpHandler(() => {
     const server = new McpServer({ name: 'pulsewire', version: '1.0.0' });
     server.registerTool('get_latest_health', {
-      description: 'Latest uploaded sample per selected metric. Empty metrics means all metrics. Check individual timestamps; these are measurements, not daily totals or validated stress/energy scores.',
+      description: 'Latest uploaded sample per selected metric, plus phone-calculated stress/energy estimates in sync.estimates. Empty metrics means all metrics. Check individual timestamps; these are measurements, not daily totals or validated stress/energy scores.',
       inputSchema: filters,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     }, async ({ metrics }) => {
@@ -37,11 +37,11 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     }, async () => {
       const result = { ...await store.status(), supportedMetrics: metrics,
-        derivedScores: { stress: 'Not exported; Slack HRV strain is separate', energy: 'No energy-level estimate; Active Energy is measured energy burned' } };
+        derivedScores: { stress: 'Phone-calculated approximate physiological activation; see estimates', energy: 'Phone-calculated approximate recovery battery; see estimates. Active Energy samples are calories, not this score.' } };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
     });
     server.registerTool('get_health_changes', {
-      description: 'Incremental health sync by upload revision, including late-arriving old measurements and deletions. First call without cursor reads all retained state. Apply samples by type/UUID, remove deletedSamples, save returned cursor after processing, and continue while hasMore. Keep metrics unchanged for a cursor. Intermediate versions may coalesce into the current state.',
+      description: 'Incremental health sync by upload revision, including late-arriving old measurements and deletions. First call without cursor reads all retained state. Apply samples by type/UUID, remove deletedSamples, save returned cursor after processing, and continue while hasMore. Keep metrics unchanged for a cursor. Intermediate versions may coalesce into the current state. Also read estimates on every response, even when samples are empty; these phone-calculated stress/energy scores match Slack and have independent validity timestamps.',
       inputSchema: changesQuery,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     }, async input => {

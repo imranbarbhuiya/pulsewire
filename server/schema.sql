@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS batches (
   enabled_metrics jsonb
 );
 
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS estimates jsonb;
+
 CREATE TABLE IF NOT EXISTS samples (
   type text NOT NULL,
   id uuid NOT NULL,
@@ -64,21 +66,21 @@ DECLARE
   new_revision bigint := 0;
 BEGIN
   PERFORM id FROM delivery_gate WHERE id FOR UPDATE;
-  INSERT INTO batches(id, digest, sync_timestamp, timezone, enabled_metrics)
+  INSERT INTO batches(id, digest, sync_timestamp, timezone, enabled_metrics, estimates)
   VALUES(batch_id, body_hash, (payload->>'syncTimestamp')::timestamptz,
-         payload->>'deviceTimezone', payload->'enabledMetrics')
+         payload->>'deviceTimezone', payload->'enabledMetrics', payload->'estimates')
   ON CONFLICT DO NOTHING RETURNING id INTO inserted_id;
   IF inserted_id IS NULL THEN
     SELECT digest INTO existing_hash FROM batches WHERE id = batch_id;
     RETURN jsonb_build_object('duplicate', true, 'conflict', existing_hash <> body_hash);
   END IF;
 
-  IF jsonb_array_length(payload->'samples') + jsonb_array_length(payload->'deletedSamples') > 0 THEN
-    SELECT jsonb_agg(DISTINCT item->>'type') INTO changed_types
+  IF jsonb_array_length(payload->'samples') + jsonb_array_length(payload->'deletedSamples') > 0 OR payload ? 'estimates' THEN
+    SELECT COALESCE(jsonb_agg(DISTINCT item->>'type'), '[]'::jsonb) INTO changed_types
     FROM jsonb_array_elements((payload->'samples') || (payload->'deletedSamples')) item;
     event_data := jsonb_build_object('batchId', batch_id, 'metrics', changed_types,
       'sampleCount', jsonb_array_length(payload->'samples'),
-      'deletionCount', jsonb_array_length(payload->'deletedSamples'));
+      'deletionCount', jsonb_array_length(payload->'deletedSamples'), 'estimatesUpdated', payload ? 'estimates');
     INSERT INTO events(id, data) VALUES(batch_id, event_data) RETURNING sequence INTO new_revision;
   END IF;
 
