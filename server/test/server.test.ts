@@ -52,7 +52,7 @@ async function rpcBody(response: Response) {
     ? text.split('\n').find(line => line.startsWith('data:'))!.slice(5) : text);
 }
 
-before(async () => { await db.exec(await readFile(new URL('../schema.sql', import.meta.url), 'utf8')); });
+before(async () => { await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8')); });
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
   await db.exec('TRUNCATE batches, samples, events, subscriptions, deliveries RESTART IDENTITY CASCADE; UPDATE delivery_gate SET next_grok_at = now()');
@@ -60,7 +60,7 @@ beforeEach(async () => {
 after(async () => { await Promise.all(tasks); await db.close(); });
 
 test('migration is repeatable, stores every metric and reports configured metrics', async () => {
-  await db.exec(await readFile(new URL('../schema.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8'));
   for (const type of metrics) await ingest(body(type), randomUUID(), false);
   assert.equal((await store.latest([])).length, metrics.length);
   assert.equal((await store.status()).sampleCount, metrics.length);

@@ -1,3 +1,5 @@
+DO $migration$
+BEGIN
 CREATE TABLE IF NOT EXISTS batches (
   id uuid PRIMARY KEY,
   digest text NOT NULL,
@@ -95,3 +97,5 @@ BEGIN
   RETURN jsonb_build_object('duplicate', false, 'conflict', false);
 END;
 $$;
+END;
+$migration$;
