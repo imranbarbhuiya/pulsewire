@@ -1,11 +1,12 @@
 import Foundation
 import HealthKit
 
-enum HealthMetric: String, CaseIterable, Identifiable {
+enum HealthMetric: String, CaseIterable, Identifiable, Sendable {
     case sleepAnalysis = "Sleep Analysis"
     case heartRate = "Heart Rate"
     case restingHeartRate = "Resting Heart Rate"
     case heartRateVariability = "Heart Rate Variability"
+    case heartRateVariabilityRMSSD = "HRV (RMSSD)"
     case walkingHeartRate = "Walking Heart Rate"
     case bloodOxygen = "Blood Oxygen"
     case sleepingWristTemperature = "Sleeping Wrist Temperature"
@@ -28,6 +29,8 @@ enum HealthMetric: String, CaseIterable, Identifiable {
             return HKQuantityType(.restingHeartRate)
         case .heartRateVariability:
             return HKQuantityType(.heartRateVariabilitySDNN)
+        case .heartRateVariabilityRMSSD:
+            return HKQuantityType(.heartRateVariabilityRMSSD)
         case .walkingHeartRate:
             return HKQuantityType(.walkingHeartRateAverage)
         case .bloodOxygen:
@@ -54,7 +57,7 @@ enum HealthMetric: String, CaseIterable, Identifiable {
         case .sleepAnalysis: return "bed.double.fill"
         case .heartRate: return "heart.fill"
         case .restingHeartRate: return "heart.circle.fill"
-        case .heartRateVariability: return "waveform.path.ecg"
+        case .heartRateVariability, .heartRateVariabilityRMSSD: return "waveform.path.ecg"
         case .walkingHeartRate: return "figure.walk"
         case .bloodOxygen: return "lungs.fill"
         case .sleepingWristTemperature: return "thermometer.medium"

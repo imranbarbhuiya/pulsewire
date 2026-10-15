@@ -71,6 +71,24 @@ final class HealthKitManager {
         }
     }
 
+    func recentHRV(now: Date = .now) async throws -> [HRVReading] {
+        guard isAvailable else { throw SyncError.unavailable }
+        let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-31 * 86_400), end: now, options: .strictStartDate)
+        var readings: [HRVReading] = []
+        for metric in [HealthMetric.heartRateVariabilityRMSSD, .heartRateVariability] where enabledMetrics.contains(metric) {
+            let type = HKQuantityType(metric == .heartRateVariabilityRMSSD ? .heartRateVariabilityRMSSD : .heartRateVariabilitySDNN)
+            let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: predicate)],
+                sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])
+            let samples = try await query.result(for: store)
+            readings += samples.map {
+                HRVReading(id: $0.uuid, metric: metric, date: $0.startDate,
+                    milliseconds: $0.quantity.doubleValue(for: .secondUnit(with: .milli)),
+                    source: $0.sourceRevision.source.bundleIdentifier)
+            }
+        }
+        return readings
+    }
+
     struct Batch {
         let samples: [HKSample]
         let deleted: [HKDeletedObject]

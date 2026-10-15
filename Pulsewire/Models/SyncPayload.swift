@@ -87,7 +87,7 @@ struct SyncPayload: Codable, Sendable {
         switch quantityType {
         case HKQuantityType(.heartRate), HKQuantityType(.restingHeartRate), HKQuantityType(.walkingHeartRateAverage):
             return HKUnit.count().unitDivided(by: .minute())
-        case HKQuantityType(.heartRateVariabilitySDNN):
+        case HKQuantityType(.heartRateVariabilitySDNN), HKQuantityType(.heartRateVariabilityRMSSD):
             return .secondUnit(with: .milli)
         case HKQuantityType(.oxygenSaturation):
             return .percent()

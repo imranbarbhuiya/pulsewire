@@ -11,6 +11,7 @@ struct SyncPayloadTests {
             (.restingHeartRate, .restingHeartRate, .count().unitDivided(by: .minute()), 60),
             (.walkingHeartRate, .walkingHeartRateAverage, .count().unitDivided(by: .minute()), 90),
             (.heartRateVariability, .heartRateVariabilitySDNN, .secondUnit(with: .milli), 35),
+            (.heartRateVariabilityRMSSD, .heartRateVariabilityRMSSD, .secondUnit(with: .milli), 45),
             (.bloodOxygen, .oxygenSaturation, .percent(), 0.98),
             (.sleepingWristTemperature, .appleSleepingWristTemperature, .degreeCelsius(), 36.5),
             (.respiratoryRate, .respiratoryRate, .count().unitDivided(by: .minute()), 16),
