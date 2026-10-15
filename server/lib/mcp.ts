@@ -1,0 +1,73 @@
+import { createHash } from 'node:crypto';
+import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { filters, historyQuery, metrics, subscription } from './contracts.js';
+import { callbackURL, encryptSecret, verifyCallback, type Config } from './delivery.js';
+import type { Store } from './store.js';
+
+export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
+  return createMcpHandler(() => {
+    const server = new McpServer({ name: 'pulsewire', version: '1.0.0' });
+    server.registerTool('get_latest_health', {
+      description: 'Latest uploaded sample per selected metric. Empty metrics means all metrics. Check individual timestamps; these are measurements, not daily totals or validated stress/energy scores.',
+      inputSchema: filters,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async ({ metrics }) => {
+      const result = { samples: await store.latest(metrics), sync: await store.status() };
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    });
+    server.registerTool('get_health_history', {
+      description: 'Read all uploaded sample types over a date range, including sleep stages, workouts, HRV, heart rate, activity and energy burned. Follow nextCursor until null. Deleted records are excluded. Do not sum overlapping records blindly.',
+      inputSchema: historyQuery,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      try {
+        const result = await store.history(input);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      } catch (error) {
+        if (error instanceof SyntaxError || error instanceof z.ZodError) {
+          return { isError: true, content: [{ type: 'text', text: 'Invalid history cursor' }] };
+        }
+        throw error;
+      }
+    });
+    server.registerTool('get_sync_status', {
+      description: 'Inspect last upload, enabled metrics, freshness and pending or exhausted notification deliveries. Data may be absent because no measurement exists or HealthKit access was withheld.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async () => {
+      const result = { ...await store.status(), supportedMetrics: metrics,
+        derivedScores: { stress: 'Not exported; Slack HRV strain is separate', energy: 'No energy-level estimate; Active Energy is measured energy burned' } };
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    });
+
+    if (config.MCP_EVENTS_ENABLED === 'true') {
+      const capabilities = { experimental: { 'pulsewire/mcp-events': {} }, events: {} };
+      server.server.registerCapabilities(capabilities);
+      server.server.setRequestHandler('events/list', { params: z.object({}) }, async () => ({
+        events: [{ name: 'health.updated', description: 'Health samples were uploaded or deleted. Fetch details through tools. Webhook-only, live events; no cursor replay.',
+          delivery: ['webhook'], inputSchema: z.toJSONSchema(filters),
+          payloadSchema: { type: 'object', properties: { batchId: { type: 'string' }, metrics: { type: 'array', items: { type: 'string' } },
+            sampleCount: { type: 'integer' }, deletionCount: { type: 'integer' } }, required: ['batchId', 'metrics', 'sampleCount', 'deletionCount'] } }]
+      }));
+      server.server.setRequestHandler('events/subscribe', { params: subscription }, async input => {
+        if (!config.EVENT_SECRET_KEY) throw new ProtocolError(-32603, 'Event encryption is not configured');
+        const url = callbackURL(input.delivery.url, config.EVENT_CALLBACK_ORIGINS.split(',').map(value => value.trim()));
+        const types = [...new Set(input.arguments.metrics)].sort();
+        const id = createHash('sha256').update(JSON.stringify(['personal', url, input.name, types])).digest('hex');
+        try { await verifyCallback(url, input.delivery.secret, id, send); }
+        catch { throw new ProtocolError(-32027, 'CallbackEndpointError', { reason: 'challenge_failed' }); }
+        const lifetime = Math.max(60_000, Math.min(86_400_000, input.ttlMs ?? 86_400_000));
+        return store.subscribe(url, encryptSecret(input.delivery.secret, config.EVENT_SECRET_KEY), types, lifetime);
+      });
+      server.server.setRequestHandler('events/unsubscribe', {
+        params: subscription.pick({ name: true, arguments: true }).extend({ delivery: z.object({ url: z.url(), mode: z.literal('webhook').optional() }) })
+      }, async input => {
+        const removed = await store.unsubscribe(new URL(input.delivery.url).toString(), input.arguments.metrics);
+        if (!removed) throw new ProtocolError(-32023, 'NotFound', { kind: 'subscription' });
+        return {};
+      });
+    }
+    return server;
+  }, { legacy: 'stateless', maxRequestBodySize: 65536 });
+}

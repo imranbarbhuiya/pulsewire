@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { after, before, beforeEach, test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { createApp } from '../lib/app.js';
+import { metrics, payload } from '../lib/contracts.js';
+import { callbackURL, configSchema, dispatch, encryptSecret, signingHeaders, verifyCallback } from '../lib/delivery.js';
+import { Store } from '../lib/store.js';
+
+const db = new PGlite();
+const store = new Store(async (sql, values) => (await db.query(sql, values)).rows);
+const config = configSchema.parse({ DATABASE_URL: 'synthetic-test', PUBLIC_URL: 'https://pulsewire.example.invalid',
+  INGEST_TOKEN: 'synthetic-ingest-token-never-use-0000', MCP_TOKEN: 'synthetic-mcp-token-never-use-000000',
+  CRON_SECRET: 'synthetic-cron-token-never-use-00000',
+  GROK_WEBHOOK_URL: 'https://grok.example.invalid/webhook',
+  GROK_WEBHOOK_SECRET: `whsec_${Buffer.alloc(32, 7).toString('base64')}`,
+  MCP_EVENTS_ENABLED: 'true', EVENT_CALLBACK_ORIGINS: 'https://callback.example.invalid', EVENT_SECRET_KEY: 'ab'.repeat(32) });
+const date = '2026-01-01T12:00:00Z';
+function body(type = 'Steps', id = randomUUID()) {
+  return payload.parse({ version: 1, deviceTimezone: 'UTC', syncTimestamp: date,
+    enabledMetrics: [...metrics], samples: [{ id, type, timestamp: date, value: 123, unit: 'count' }], deletedSamples: [] });
+}
+async function ingest(input = body(), id = randomUUID(), grok = true) {
+  return store.ingest(id, createHash('sha256').update(JSON.stringify(input)).digest('hex'), input, grok);
+}
+const tasks: Promise<unknown>[] = [];
+const noNetwork: typeof fetch = async () => { throw new Error('Tests must not contact the network'); };
+function app(send: typeof fetch = noNetwork) {
+  return createApp(store, config, task => { tasks.push(task); }, send);
+}
+function request(path: string, content: unknown, token = config.INGEST_TOKEN, id: string = randomUUID()) {
+  return new Request(`${config.PUBLIC_URL}${path}`, { method: 'POST', headers: {
+    'content-type': 'application/json', 'x-pulsewire-token': token, 'idempotency-key': id
+  }, body: JSON.stringify(content) });
+}
+function rpc(method: string, params: Record<string, unknown> = {}, modern = true) {
+  return new Request(`${config.PUBLIC_URL}/api/mcp`, { method: 'POST', headers: {
+    'content-type': 'application/json', accept: 'application/json, text/event-stream',
+    authorization: `Bearer ${config.MCP_TOKEN}`,
+    ...(modern ? { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method,
+      ...(method === 'tools/call' && typeof params.name === 'string' ? { 'mcp-name': params.name } : {}) } : {})
+  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params,
+    ...(modern ? { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'synthetic-test', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {} } } : {}) } }) });
+}
+async function rpcBody(response: Response) {
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  return JSON.parse(text.startsWith('event:') || text.startsWith('data:')
+    ? text.split('\n').find(line => line.startsWith('data:'))!.slice(5) : text);
+}
+
+before(async () => { await db.exec(await readFile(new URL('../schema.sql', import.meta.url), 'utf8')); });
+beforeEach(async () => {
+  await Promise.all(tasks.splice(0));
+  await db.exec('TRUNCATE batches, samples, events, subscriptions, deliveries RESTART IDENTITY CASCADE; UPDATE delivery_gate SET next_grok_at = now()');
+});
+after(async () => { await Promise.all(tasks); await db.close(); });
+
+test('migration is repeatable, stores every metric and reports configured metrics', async () => {
+  await db.exec(await readFile(new URL('../schema.sql', import.meta.url), 'utf8'));
+  for (const type of metrics) await ingest(body(type), randomUUID(), false);
+  assert.equal((await store.latest([])).length, metrics.length);
+  assert.equal((await store.status()).sampleCount, metrics.length);
+  assert.deepEqual((await store.status()).enabledMetrics, [...metrics]);
+});
+
+test('idempotency is durable and conflicting reuse cannot change samples or enqueue events', async () => {
+  const id = randomUUID();
+  const input = body();
+  assert.deepEqual(await ingest(input, id), { duplicate: false, conflict: false });
+  assert.deepEqual(await ingest(input, id), { duplicate: true, conflict: false });
+  assert.deepEqual(await ingest(body('Heart Rate'), id), { duplicate: true, conflict: true });
+  assert.equal((await store.latest([])).length, 1);
+  assert.equal((await store.claim()).length, 1);
+});
+
+test('a failed database batch rolls back its receipt, samples and notification together', async () => {
+  const input = body();
+  const item = input.samples[0];
+  assert.ok(item);
+  const id = randomUUID();
+  await assert.rejects(ingest({ ...input, samples: [item, item] }, id));
+  assert.equal((await store.status()).sampleCount, 0);
+  assert.deepEqual(await store.claim(), []);
+  assert.deepEqual(await ingest(input, id), { duplicate: false, conflict: false });
+});
+
+test('deletions remove stored data and tombstones block delayed resurrection', async () => {
+  const input = body();
+  const item = input.samples[0];
+  assert.ok(item?.id);
+  await ingest(input);
+  await ingest(payload.parse({ ...input, samples: [], deletedSamples: [{ id: item.id, type: item.type }] }));
+  await ingest(input);
+  assert.deepEqual(await store.latest([]), []);
+  const records = await db.query<{ data: unknown }>('SELECT data FROM samples');
+  assert.equal(records.rows[0]?.data, null);
+});
+
+test('history pagination handles equal timestamps without missing types or IDs', async () => {
+  const id = randomUUID();
+  for (const type of ['Steps', 'Heart Rate', 'HRV (RMSSD)']) await ingest(body(type, id));
+  const first = await store.history({ from: date, to: date, metrics: [], limit: 2 });
+  assert.equal(first.samples.length, 2);
+  assert.ok(first.nextCursor);
+  const second = await store.history({ from: date, to: date, metrics: [], limit: 2, cursor: first.nextCursor });
+  assert.equal(second.samples.length, 1);
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([...first.samples, ...second.samples].map(item => item.type)).size, 3);
+  const filtered = await store.history({ from: date, to: date, metrics: ['Steps'], limit: 50 });
+  assert.equal(filtered.samples.length, 1);
+});
+
+test('empty upload updates sync freshness but produces no change notification', async () => {
+  assert.equal((await store.status()).stale, true);
+  const input = body();
+  await ingest({ ...input, samples: [] });
+  assert.equal((await store.status()).stale, false);
+  assert.deepEqual(await store.claim(), []);
+});
+
+test('receiver enforces tokens, idempotency keys, schema, content type and body limit', async () => {
+  const handle = app();
+  assert.equal((await handle(request('/api/health', body(), config.MCP_TOKEN))).status, 401);
+  assert.equal((await handle(request('/api/health', body(), config.INGEST_TOKEN, 'bad-id'))).status, 400);
+  assert.equal((await handle(request('/api/health', { ...body(), samples: [{ type: 'Steps' }] }))).status, 400);
+  assert.equal((await handle(new Request(`${config.PUBLIC_URL}/api/health`, { method: 'POST', headers: {
+    'x-pulsewire-token': config.INGEST_TOKEN, 'content-type': 'text/plain' }, body: '{}' }))).status, 415);
+  assert.equal((await handle(request('/api/health', { ...body(), padding: 'x'.repeat(1_048_576) }))).status, 413);
+  const denied = await handle(new Request(`${config.PUBLIC_URL}/api/mcp`, { headers: { authorization: `Bearer ${config.INGEST_TOKEN}` } }));
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('cache-control'), 'no-store');
+});
+
+test('synthetic test payload is accepted without persisting data or waking Grokbot', async () => {
+  const input = body();
+  const response = await app()(request('/api/health', { ...input, samples: [{ type: 'Steps', timestamp: date,
+    value: 1234, metadata: { test: 'true' } }] }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { test: true });
+  assert.equal((await store.status()).lastReceivedAt, null);
+  assert.deepEqual(await store.claim(), []);
+});
+
+test('receiver acknowledges persisted data while delivery remains retryable', async () => {
+  const handle = app();
+  const id = randomUUID();
+  const input = body();
+  assert.equal((await handle(request('/api/health', input, config.INGEST_TOKEN, id))).status, 200);
+  await Promise.all(tasks.splice(0));
+  assert.equal((await store.latest([])).length, 1);
+  assert.equal((await store.status()).pendingDeliveries, 1);
+  assert.equal((await handle(request('/api/health', body('Heart Rate'), config.INGEST_TOKEN, id))).status, 409);
+});
+
+test('leased notifications prevent overlapping claims, retry with stable IDs and fresh signatures', async () => {
+  await ingest();
+  const initial = await store.claim(60);
+  assert.equal(initial.length, 1);
+  const item = initial[0];
+  assert.ok(item);
+  assert.equal((await store.claim(60)).length, 0);
+  await store.finish(item, 503);
+  await db.exec("UPDATE deliveries SET next_attempt = now(); UPDATE delivery_gate SET next_grok_at = now()");
+  let count = 0;
+  await dispatch(store, config, async (url, options) => {
+    assert.equal(url, config.GROK_WEBHOOK_URL);
+    assert.equal(options?.redirect, 'error');
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('webhook-id'), item.event_id);
+    const signed = `${headers.get('webhook-id')}.${headers.get('webhook-timestamp')}.${options?.body}`;
+    const signature = createHmac('sha256', Buffer.alloc(32, 7)).update(signed).digest('base64');
+    assert.equal(headers.get('webhook-signature'), `v1,${signature}`);
+    count++;
+    return new Response(null, { status: 202 });
+  });
+  assert.equal(count, 1);
+  assert.equal((await store.status()).pendingDeliveries, 0);
+});
+
+test('Grok notifications coalesce a backlog and enforce the configured interval', async () => {
+  await ingest();
+  await ingest(body('Heart Rate'));
+  await dispatch(store, config, async () => new Response(null, { status: 202 }));
+  assert.equal((await store.status()).pendingDeliveries, 0);
+  await ingest(body('HRV (RMSSD)'));
+  assert.equal((await store.claim()).length, 0);
+  await db.exec('UPDATE delivery_gate SET next_grok_at = now()');
+  assert.equal((await store.claim()).length, 1);
+});
+
+test('Grokbot routines receive their bearer key rather than automation HMAC headers', async () => {
+  await ingest();
+  const botConfig = configSchema.parse({ ...config, GROK_WEBHOOK_SECRET: undefined, GROK_WEBHOOK_TOKEN: 'synthetic-bot-key' });
+  let called = false;
+  await dispatch(store, botConfig, async (_url, options) => {
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('authorization'), 'Bearer synthetic-bot-key');
+    assert.equal(headers.has('webhook-signature'), false);
+    called = true;
+    return new Response(null, { status: 200 });
+  });
+  assert.equal(called, true);
+  assert.equal((await store.status()).pendingDeliveries, 0);
+});
+
+test('expired lease can be recovered and stale workers cannot acknowledge it', async () => {
+  await ingest();
+  const first = (await store.claim())[0];
+  assert.ok(first);
+  await db.exec('UPDATE deliveries SET next_attempt = now(); UPDATE delivery_gate SET next_grok_at = now()');
+  const second = (await store.claim())[0];
+  assert.ok(second);
+  assert.notEqual(second.lease, first.lease);
+  await store.finish(first, 503);
+  const row = await db.query<{ lease: string }>('SELECT lease FROM deliveries');
+  assert.equal(row.rows[0]?.lease, second.lease);
+});
+
+test('delivery failure is bounded and terminal callback codes are not retried', async () => {
+  await ingest();
+  const item = (await store.claim())[0];
+  assert.ok(item);
+  await store.finish(item, 410);
+  assert.equal((await store.status()).failedDeliveries, 1);
+  assert.deepEqual(await store.claim(), []);
+});
+
+test('callback verification validates challenge and origin and signs the exact bytes', async () => {
+  assert.throws(() => callbackURL('https://evil.example.invalid/hook', [config.EVENT_CALLBACK_ORIGINS]));
+  assert.throws(() => callbackURL('https://user:pass@callback.example.invalid/hook', [config.EVENT_CALLBACK_ORIGINS]));
+  await verifyCallback('https://callback.example.invalid/hook', config.GROK_WEBHOOK_SECRET!, 'synthetic-sub', async (_url, options) => {
+    assert.equal(options?.redirect, 'error');
+    const body = JSON.parse(String(options?.body));
+    assert.equal(body.type, 'verification');
+    return Response.json({ challenge: body.challenge });
+  });
+  await assert.rejects(verifyCallback('https://callback.example.invalid/hook', config.GROK_WEBHOOK_SECRET!, 'synthetic-sub',
+    async () => Response.json({ challenge: 'wrong' })));
+  const first = signingHeaders('synthetic-event', '{}', config.GROK_WEBHOOK_SECRET!, 1000);
+  const second = signingHeaders('synthetic-event', '{}', config.GROK_WEBHOOK_SECRET!, 2000);
+  assert.notEqual(first['webhook-signature'], second['webhook-signature']);
+});
+
+test('subscriptions filter metrics, persist encrypted secrets and stop after unsubscribe or expiry', async () => {
+  const url = 'https://callback.example.invalid/hook';
+  const encrypted = encryptSecret(config.GROK_WEBHOOK_SECRET!, config.EVENT_SECRET_KEY!);
+  const sub = await store.subscribe(url, encrypted, ['Steps'], 60_000);
+  assert.deepEqual(await store.subscribe(url, encrypted, ['Steps'], 60_000).then(value => value.id), sub.id);
+  await ingest(body('Heart Rate'), randomUUID(), false);
+  await ingest(body('Steps'), randomUUID(), false);
+  const send: typeof fetch = async (_url, options) => {
+    assert.equal(new Headers(options?.headers).get('x-mcp-subscription-id'), sub.id);
+    const delivered = JSON.parse(String(options?.body));
+    assert.deepEqual(delivered.data.metrics, ['Steps']);
+    assert.equal(delivered.cursor, null);
+    return new Response(null, { status: 200 });
+  };
+  await dispatch(store, config, send);
+  assert.equal((await store.status()).pendingDeliveries, 0);
+  assert.equal(await store.unsubscribe(url, ['Steps']), true);
+  await ingest(body(), randomUUID(), false);
+  assert.deepEqual(await store.claim(), []);
+  await store.subscribe(url, encrypted, [], 60_000);
+  await db.exec("UPDATE subscriptions SET expires_at = now() - interval '1 second'");
+  await ingest(body(), randomUUID(), false);
+  assert.deepEqual(await store.claim(), []);
+});
+
+test('MCP 2026 discovery exposes tools and optional events; legacy tools still work', async () => {
+  const handle = app();
+  const discovered = await rpcBody(await handle(rpc('server/discover')));
+  assert.ok(discovered.result.capabilities.events);
+  const listed = await rpcBody(await handle(rpc('tools/list')));
+  assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name).sort(),
+    ['get_health_history', 'get_latest_health', 'get_sync_status']);
+  const old = await rpcBody(await handle(rpc('tools/list', {}, false)));
+  assert.equal(old.result.tools.length, 3);
+  await ingest();
+  const called = await rpcBody(await handle(rpc('tools/call', { name: 'get_latest_health', arguments: { metrics: [] } })));
+  assert.equal(called.result.structuredContent.samples.length, 1);
+  const listedEvents = await rpcBody(await handle(rpc('events/list')));
+  assert.deepEqual(listedEvents.result.events[0].delivery, ['webhook']);
+});
+
+test('MCP event subscribe verifies, persists, refreshes and unsubscribes', async () => {
+  const handle = app(async (_url, options) => Response.json({ challenge: JSON.parse(String(options?.body)).challenge }));
+  const input = { name: 'health.updated', arguments: { metrics: ['Steps'] },
+    delivery: { mode: 'webhook', url: 'https://callback.example.invalid/hook', secret: config.GROK_WEBHOOK_SECRET },
+    cursor: null, ttlMs: 60_000 };
+  const created = await rpcBody(await handle(rpc('events/subscribe', input)));
+  assert.ok(created.result.id);
+  assert.equal(created.result.cursor, null);
+  const refreshed = await rpcBody(await handle(rpc('events/subscribe', input)));
+  assert.equal(refreshed.result.id, created.result.id);
+  const removed = await rpcBody(await handle(rpc('events/unsubscribe', { ...input, delivery: { url: input.delivery.url } })));
+  assert.ok(removed.result);
+});
+
+test('MCP Events can be disabled without losing tools', async () => {
+  const handle = createApp(store, { ...config, MCP_EVENTS_ENABLED: 'false' }, task => { tasks.push(task); }, noNetwork);
+  const discovered = await rpcBody(await handle(rpc('server/discover')));
+  assert.equal(discovered.result.capabilities.events, undefined);
+  assert.equal((await rpcBody(await handle(rpc('tools/list')))).result.tools.length, 3);
+  await store.subscribe('https://callback.example.invalid/hook', encryptSecret(config.GROK_WEBHOOK_SECRET!, config.EVENT_SECRET_KEY!), [], 60_000);
+  await ingest(body(), randomUUID(), false);
+  let sent = false;
+  await dispatch(store, { ...config, MCP_EVENTS_ENABLED: 'false' }, async () => { sent = true; return new Response(); });
+  assert.equal(sent, false);
+});
+
+test('cleanup removes old event metadata and expired subscription credentials but retains samples', async () => {
+  await ingest();
+  await store.subscribe('https://callback.example.invalid/hook', 'encrypted-synthetic', [], 60_000);
+  await db.exec("UPDATE events SET created_at = now() - interval '8 days'; UPDATE subscriptions SET expires_at = now() - interval '1 second'");
+  await store.cleanup();
+  assert.equal((await store.latest([])).length, 1);
+  assert.equal((await store.status()).pendingDeliveries, 0);
+  assert.equal((await db.query('SELECT * FROM subscriptions')).rows.length, 0);
+});

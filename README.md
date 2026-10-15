@@ -1,6 +1,6 @@
 # Pulsewire
 
-A personal iPhone app that reads selected Apple Health metrics, updates your Slack status with an HRV strain estimate, and optionally sends JSON to your HTTPS webhook. iOS 27 and Xcode 27; Swift 6 strict concurrency. No Pulsewire account, analytics, third-party dependencies, or HealthKit writes. MIT licensed.
+A personal iPhone app that reads selected Apple Health metrics, updates your Slack status with an HRV strain estimate, and sends JSON to your HTTPS webhook. An optional Vercel receiver gives Grokbot access to uploaded health data through MCP tools and notifications. iOS 27 and Xcode 27; Swift 6 strict concurrency. The iOS app has no third-party dependencies, analytics, account, or HealthKit writes. MIT licensed.
 
 ## Use
 
@@ -38,7 +38,9 @@ Anchored HealthKit queries read available history on first use, then additions a
 
 Before upload, the app atomically persists the JSON body, request ID, destination, and proposed anchors. Only a 2xx response advances anchors and removes that batch. A failed request stops the sync; the same batch retries on the next manual sync, Health update, app activation, or protected-data unlock notification. There is no guaranteed retry interval or continuous background process.
 
-Requests include `Content-Type: application/json`, `Idempotency-Key`, and an optional `X-Pulsewire-Token`. Redirects are rejected. Receivers should deduplicate both request IDs and sample UUIDs: if the server accepts a request but its response is lost, delivery can repeat. Changing the destination or disabling a metric discards an incompatible unsent batch without advancing its anchors, so still-enabled data can be read again. Previously acknowledged history is not resent to a new destination.
+Requests include `Content-Type: application/json`, `Idempotency-Key`, and an optional `X-Pulsewire-Token`. Redirects are rejected. Receivers should deduplicate both request IDs and sample UUIDs: if the server accepts a request but its response is lost, delivery can repeat. Changing the destination resets anchors and the outbox so available history is exported to the new receiver. Upgrading from the older destination-independent anchor format also restarts history once. Disabling a metric discards an incompatible unsent batch without advancing its anchors.
+
+After each successful webhook sync, an empty heartbeat payload reports `enabledMetrics` and the device sync timestamp, including when there were no new samples. This is retried through the same outbox. A recent heartbeat does not imply recent Watch measurements or prove that HealthKit read access was granted.
 
 Webhook URL, selection, Slack opt-in, and the last published Slack status/sample ID live in UserDefaults. Tokens use the device-only Keychain, accessible after first unlock. The outbox and anchors live in Application Support, excluded from backup and protected until first unlock. They contain sensitive Health data until delivery. Neither tokens nor server response bodies are logged. Raw Health samples go only to the webhook you configure; enabling Slack separately permits the derived status to be sent to your Slack profile.
 
@@ -53,7 +55,7 @@ A synthetic example (optional fields omitted):
   "syncTimestamp": "2026-01-01T12:00:00Z",
   "samples": [
     {
-      "id": "00000000-0000-0000-0000-000000000001",
+      "id": "00000000-0000-4000-8000-000000000001",
       "type": "Steps",
       "timestamp": "2026-01-01T11:00:00Z",
       "value": 1234,
@@ -61,12 +63,54 @@ A synthetic example (optional fields omitted):
     }
   ],
   "deletedSamples": [
-    {"id": "00000000-0000-0000-0000-000000000002", "type": "Steps"}
+    {"id": "00000000-0000-4000-8000-000000000002", "type": "Steps"}
   ]
 }
 ```
 
-Samples may include `endTimestamp` and string-valued `metadata`. Heart and respiratory rates use count/min, HRV uses ms, temperature uses °C, energy uses kcal, and exercise uses min. Blood oxygen uses HealthKit's fraction (0.98 means 98%) with unit `%`. Sleep values retain HealthKit category codes and a `stage` string. Mindfulness and workouts use duration in minutes. Workout metadata includes the raw HealthKit `activityType` code, energy in kcal, and distance in meters. Summaries belong on the receiver; an incremental batch is not a complete day's data. Test samples carry `metadata.test = "true"` and have no HealthKit UUID.
+Samples may include `endTimestamp` and string-valued `metadata`, including `sourceBundleIdentifier` for provenance. Payloads also include the optional `enabledMetrics` selection. Heart and respiratory rates use count/min, HRV uses ms, temperature uses °C, energy uses kcal, and exercise uses min. Blood oxygen uses HealthKit's fraction (0.98 means 98%) with unit `%`. Sleep values retain HealthKit category codes and a `stage` string. Mindfulness and workouts use duration in minutes. Workout metadata includes the raw HealthKit `activityType` code, energy in kcal, and distance in meters. Summaries belong on the receiver; an incremental batch is not a complete day's data. Test samples carry `metadata.test = "true"` and have no HealthKit UUID.
+
+## Grokbot, Vercel, and MCP
+
+The optional `server/` project receives every enabled metric listed above, not just HRV. It is a personal, single-user service: one database and one set of credentials per installation. It does not export every possible HealthKit type. Enable all the metric toggles if you want all supported data. Historical samples stay stored until HealthKit sends deletions or you erase the server database; disabling a toggle stops future collection without erasing past uploads. Slack's HRV strain estimate stays separate. There is no energy-level estimate; **Active Energy** means energy burned in kcal.
+
+Flow: Apple Watch → iPhone HealthKit → Pulsewire → HTTPS receiver → Neon PostgreSQL → Grokbot MCP tools/routines. Only a new phone upload can supply newer measurements. The server cannot wake the iPhone or force Watch measurements.
+
+### Deploy the receiver
+
+1. Create a private Neon PostgreSQL database. In Vercel, import this repository with **Root Directory `server`**, framework **Other**, and **Node.js 24**. The committed `vercel.json` configures the API function and a daily retry/cleanup cron.
+2. Set production environment variables from `server/.env.example`. `DATABASE_URL` is the Neon connection string; `PUBLIC_URL` is your stable HTTPS deployment origin. Generate **different** random values of at least 32 characters for `INGEST_TOKEN`, `MCP_TOKEN`, and `CRON_SECRET` (for example, run `openssl rand -hex 32` privately for each). Do not commit the values or put them in a URL. Optional variables can remain unset. Redeploy after changing Vercel environment variables.
+3. Install the schema once. In `server/`, run `npm ci --ignore-scripts`, create a gitignored `.env` containing your database connection string, then run `node --env-file=.env --import tsx migrate.ts`. The migration is repeatable. Use a separate database and credentials for preview deployments; do not connect public previews to your personal health database.
+4. In Pulsewire, set the webhook to your deployment's **`/api/health`** and save `INGEST_TOKEN` as its Keychain auth token. Enable the desired metrics, review Health access, and Sync Now. Send Test Payload verifies authentication and parsing but deliberately stores nothing and sends no bot notification.
+5. Add a remote Streamable HTTP MCP connector to Grokbot for **`/api/mcp`**, with header **`Authorization: Bearer <MCP_TOKEN>`**, using its private credential configuration. Never give Grokbot the upload or database credentials. The endpoint supports current MCP `2026-07-28` and stateless 2025 clients through the official TypeScript SDK. A host that only accepts OAuth connectors needs a separate supported authentication setup; OAuth is not implemented here.
+
+The backend uses the official MCP SDK, Neon driver, Vercel background helper, and Zod. Health samples and credentials are never logged by application code. Responses disable caching. PostgreSQL access belongs only to the server; there is no public data endpoint. Protect your Vercel project, database, and backups as stores of private health information.
+
+### Tools and routines
+
+| MCP tool | Returns |
+| --- | --- |
+| `get_latest_health` | Latest sample per metric, plus sync freshness; omit `metrics` or pass `[]` for all |
+| `get_health_history` | Samples within required ISO 8601 `from`/`to` bounds; optional `metrics`, `limit` (1–500), and `cursor`; follow `nextCursor` until null |
+| `get_sync_status` | Last received upload, device sync timestamp, enabled/supported metrics, sample count, pending/exhausted notifications, and freshness caveats |
+
+These tools read stored data and cannot modify HealthKit or Slack. Overlapping Health sources can record the same activity: use provenance and time ranges before calculating daily totals. The server preserves sample values and units rather than inventing stress or energy scores. Deleted samples disappear from subsequent reads, including their stored measurement data; tombstones retain only type/UUID to prevent delayed uploads resurrecting them.
+
+For periodic review, ask your Grokbot to create a routine such as: **“Every hour, use Pulsewire's get_sync_status and get_health_history to review new health data since your last successful review. Follow every history page. Check measurement timestamps, handle deleted data by rereading the relevant window, and treat missing or stale data as unknown. Report meaningful changes here; keep quiet when nothing changed. Do not update Slack.”** Check its saved schedule/time zone and run a safe test.
+
+For notifications, ask the bot to add a webhook trigger to that routine. [Grokbot's routine panel](https://prod.cursor.com/help/grok-bot/routines) supplies a **POST URL and bearer key**. Save them privately in Vercel as `GROK_WEBHOOK_URL` and `GROK_WEBHOOK_TOKEN`. Alternatively, [Grok automation webhooks](https://docs.x.ai/grok/automations/webhooks) supply a `whsec_` signing secret; use `GROK_WEBHOOK_SECRET` instead of the bearer key. Set exactly one credential. These are different webhook authentication formats.
+
+The receiver persists samples and notification work in one PostgreSQL transaction before acknowledging the phone. Notifications contain only an event ID and batch/metric/count summary. Grokbot fetches actual values through MCP; configure it to deduplicate repeated `eventId` values. Grok notifications coalesce the backlog and run at most once per `GROK_MIN_INTERVAL_SECONDS` (default 900). The first notification can arrive during the initial history import: the hourly routine should revisit data until the import finishes. This is a rate limit, not a guaranteed delivery interval.
+
+Failed callbacks use durable leases and exponential backoff, stop after eight attempts, and remain visible as failed deliveries until cleanup. Redirects are rejected. Retries run after uploads or authenticated calls to **`/api/dispatch`**; Vercel's daily cron is a fallback compatible with Hobby. For more frequent retries, configure repository Actions secrets **`PULSEWIRE_DISPATCH_URL`** (the production `/api/dispatch` URL) and **`PULSEWIRE_CRON_SECRET`** (same value as `CRON_SECRET`). The included workflow requests a dispatch every 15 minutes and otherwise does nothing. GitHub schedules can be delayed or disabled after inactivity; for stronger timing use a suitably frequent external scheduler or a paid Vercel cron. Each worker handles at most 20 notifications; repeat dispatch to drain a larger backlog. Event summaries and their deliveries expire after seven days; sample history and idempotency receipts are retained. Use the hourly MCP routine to recover from missed notifications.
+
+### Optional MCP Events
+
+MCP Events adds no additional health fields. It offers another way for a supporting host to react to `health.updated`; the tools and Grokbot webhook continue working independently. The [event extension is a draft](https://github.com/modelcontextprotocol/experimental-ext-triggers-events/blob/main/docs/design-sketch-proposal.md), and Grokbot's support has not been verified. It is **off by default** so an unsupported client loses no existing functionality.
+
+To enable it, set `MCP_EVENTS_ENABLED=true`, a stable `EVENT_SECRET_KEY` (64 hex characters, generated privately), and `EVENT_CALLBACK_ORIGINS` (comma-separated, explicitly trusted HTTPS origins for your MCP host's callbacks). The server implements `events/list`, `events/subscribe`, and `events/unsubscribe` on the same authenticated endpoint. The only event is `health.updated`, optionally filtered with `arguments.metrics`. Delivery is **webhook-only**, with signed callback verification, Standard Webhooks signatures, encrypted signing secrets in PostgreSQL, durable retries, and subscriptions expiring after at most 24 hours. The host must refresh before `refreshBefore`; null/omitted TTL requests receive a finite grant. Callback redirects and origins outside the allowlist are rejected. Keep the encryption key stable; changing it requires clients to resubscribe with their secrets.
+
+This implementation advertises no poll, stream, or cursor replay support (`cursor` is null): subscriptions receive live changes after activation. Initial history and recovery use the MCP tools. Existing in-flight deliveries may complete while a subscription is being removed. Disabling Events stops new event subscriptions and dispatches, without affecting Grokbot's ordinary webhook. Adding this optional path costs subscription storage and callback traffic only when enabled.
 
 ## Build and test
 

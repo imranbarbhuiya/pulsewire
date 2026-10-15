@@ -12,3 +12,10 @@ Config/Local.xcconfig
 xcuserdata/
 *.xcuserstate
 .DS_Store
+
+# Hosted receiver local credentials and dependencies
+node_modules/
+.vercel/
+.env
+.env.*
+!.env.example

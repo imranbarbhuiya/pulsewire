@@ -1,0 +1,97 @@
+CREATE TABLE IF NOT EXISTS batches (
+  id uuid PRIMARY KEY,
+  digest text NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  sync_timestamp timestamptz NOT NULL,
+  timezone text NOT NULL,
+  enabled_metrics jsonb
+);
+
+CREATE TABLE IF NOT EXISTS samples (
+  type text NOT NULL,
+  id uuid NOT NULL,
+  timestamp timestamptz,
+  data jsonb,
+  deleted boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (type, id)
+);
+CREATE INDEX IF NOT EXISTS samples_history ON samples (timestamp, id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS samples_latest ON samples (type, timestamp DESC, id DESC) WHERE NOT deleted;
+
+CREATE TABLE IF NOT EXISTS events (
+  sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  id uuid NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  data jsonb NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id text PRIMARY KEY,
+  url text NOT NULL,
+  secret text NOT NULL,
+  metrics jsonb NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+  event_id uuid NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  target text NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt timestamptz NOT NULL DEFAULT now(),
+  lease uuid,
+  completed boolean NOT NULL DEFAULT false,
+  last_status integer,
+  PRIMARY KEY (event_id, target)
+);
+
+CREATE TABLE IF NOT EXISTS delivery_gate (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  next_grok_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO delivery_gate(id) VALUES(true) ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE FUNCTION ingest_health(batch_id uuid, body_hash text, payload jsonb, grok_enabled boolean)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+  inserted_id uuid;
+  existing_hash text;
+  changed_types jsonb;
+  event_data jsonb;
+BEGIN
+  INSERT INTO batches(id, digest, sync_timestamp, timezone, enabled_metrics)
+  VALUES(batch_id, body_hash, (payload->>'syncTimestamp')::timestamptz,
+         payload->>'deviceTimezone', payload->'enabledMetrics')
+  ON CONFLICT DO NOTHING RETURNING id INTO inserted_id;
+  IF inserted_id IS NULL THEN
+    SELECT digest INTO existing_hash FROM batches WHERE id = batch_id;
+    RETURN jsonb_build_object('duplicate', true, 'conflict', existing_hash <> body_hash);
+  END IF;
+
+  INSERT INTO samples(type, id, timestamp, data)
+  SELECT item->>'type', (item->>'id')::uuid, (item->>'timestamp')::timestamptz, item
+  FROM jsonb_array_elements(payload->'samples') item
+  ON CONFLICT (type, id) DO UPDATE SET timestamp = EXCLUDED.timestamp, data = EXCLUDED.data
+  WHERE NOT samples.deleted;
+
+  INSERT INTO samples(type, id, deleted)
+  SELECT item->>'type', (item->>'id')::uuid, true
+  FROM jsonb_array_elements(payload->'deletedSamples') item
+  ON CONFLICT (type, id) DO UPDATE SET deleted = true, data = NULL, timestamp = NULL;
+
+  IF jsonb_array_length(payload->'samples') + jsonb_array_length(payload->'deletedSamples') > 0 THEN
+    SELECT jsonb_agg(DISTINCT item->>'type') INTO changed_types
+    FROM jsonb_array_elements((payload->'samples') || (payload->'deletedSamples')) item;
+    event_data := jsonb_build_object('batchId', batch_id, 'metrics', changed_types,
+      'sampleCount', jsonb_array_length(payload->'samples'),
+      'deletionCount', jsonb_array_length(payload->'deletedSamples'));
+    INSERT INTO events(id, data) VALUES(batch_id, event_data);
+    IF grok_enabled THEN
+      INSERT INTO deliveries(event_id, target) VALUES(batch_id, 'grok');
+    END IF;
+    INSERT INTO deliveries(event_id, target)
+    SELECT batch_id, id FROM subscriptions
+    WHERE expires_at > now() AND (metrics = '[]'::jsonb OR metrics ?| ARRAY(SELECT jsonb_array_elements_text(changed_types)));
+  END IF;
+  RETURN jsonb_build_object('duplicate', false, 'conflict', false);
+END;
+$$;
