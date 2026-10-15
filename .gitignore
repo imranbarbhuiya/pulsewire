@@ -1,64 +1,14 @@
-# Xcode
-*.xcodeproj/*
-!*.xcodeproj/project.pbxproj
-!*.xcodeproj/xcshareddata/
-!*.xcodeproj/project.xcworkspace/
-*.xcworkspace/*
-!*.xcworkspace/contents.xcworkspacedata
-!*.xcworkspace/xcshareddata/
-
-# Build artifacts
-build/
+# Generated project and build output
+*.xcodeproj/
 DerivedData/
+build/
+*.xcresult/
 *.ipa
-*.dSYM.zip
 *.dSYM
+*.dSYM.zip
 
-# Swift Package Manager
-.swiftpm/
-Packages/
-Package.resolved
-*.swiftpm
-
-# CocoaPods
-Pods/
-*.podspec
-
-# Fastlane
-fastlane/report.xml
-fastlane/Preview.html
-fastlane/screenshots
-fastlane/test_output
-
-# User settings
-*.xcuserstate
-*.xcuserdatad
+# Local signing configuration and user state
+Config/Local.xcconfig
 xcuserdata/
-
-# Secrets and config overrides
-Config/Debug.xcconfig.local
-Config/Release.xcconfig.local
-
-# macOS
+*.xcuserstate
 .DS_Store
-.AppleDouble
-.LSOverride
-
-# Icon files
-Icon
-._*
-
-# Thumbnails
-Thumbs.db
-
-# Files that might appear in the root
-.DocumentRevisions-V100
-.fseventsd
-.Spotlight-V100
-.TemporaryItems
-.Trashes
-.VolumeIcon.icns
-.com.apple.timemachine.donotpresent
-
-# App icon placeholder
-Pulsewire/Assets.xcassets/AppIcon.appiconset/*.png

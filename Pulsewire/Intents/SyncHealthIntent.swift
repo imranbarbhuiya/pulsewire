@@ -2,13 +2,13 @@ import AppIntents
 import Foundation
 
 struct SyncHealthIntent: AppIntent {
-    static var title: LocalizedStringResource = "Sync Health Now"
-    static var description = IntentDescription("Sync your health data to your configured webhook immediately.")
+    static let title: LocalizedStringResource = "Sync Health Now"
+    static let description = IntentDescription("Sync your health data to your configured webhook immediately.")
     
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
     
     func perform() async throws -> some IntentResult {
-        await SyncManager.shared.syncNow()
+        try await SyncManager.shared.syncNow()
         return .result()
     }
 }

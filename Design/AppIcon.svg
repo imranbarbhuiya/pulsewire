@@ -14,7 +14,7 @@
   </defs>
   
   <!-- Background with rounded corners -->
-  <rect width="1024" height="1024" rx="226" fill="url(#bgGradient)"/>
+  <rect width="1024" height="1024" fill="url(#bgGradient)"/>
   
   <!-- Pulse wave that transitions to a wire/signal -->
   <g transform="translate(100, 512)">
