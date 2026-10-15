@@ -3,6 +3,9 @@ import SwiftUI
 struct SettingsView: View {
     @State private var settings = AppSettings.shared
     @State private var sync = SyncManager.shared
+    @State private var slackEnabled = false
+    @State private var slackToken = ""
+    @State private var savingSlack = false
     @State private var webhook = ""
     @State private var token = ""
     @State private var message: String?
@@ -11,6 +14,42 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Update Slack Automatically", isOn: $slackEnabled)
+                SecureField("Slack User OAuth Token", text: $slackToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Slack user OAuth token")
+                Button("Save Slack Settings", systemImage: "checkmark") {
+                    savingSlack = true
+                    Task {
+                        defer { savingSlack = false }
+                        do {
+                            let value = slackToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if slackEnabled && !value.hasPrefix("xoxp-") {
+                                message = "Use a Slack user OAuth token beginning with xoxp-, with users.profile:read and users.profile:write permissions."
+                                return
+                            }
+                            let previous = try settings.slackToken
+                            if value.isEmpty { try KeychainHelper.shared.delete(key: "slackToken") }
+                            else { try KeychainHelper.shared.store(key: "slackToken", value: value) }
+                            if previous != value { SlackSyncManager.shared.resetPublishedStatus() }
+                            settings.slackEnabled = slackEnabled
+                            if slackEnabled {
+                                settings.enabledMetrics.formUnion([HealthMetric.heartRateVariability.rawValue, HealthMetric.heartRateVariabilityRMSSD.rawValue])
+                                await HealthKitManager.shared.requestAuthorization()
+                            }
+                            message = "Slack settings saved. Use Sync Now to check your baseline and update your status."
+                        } catch { message = error.localizedDescription }
+                    }
+                }
+            } header: {
+                Text("Slack")
+            } footer: {
+                Text("Uses HRV from Health to publish a strain estimate, with at least 7 baseline days. Your token stays in Keychain. Disconnect Welltory’s Slack integration and clear its status first. Active manual statuses are preserved.")
+            }
+            .disabled(sync.isSyncing || savingSlack || testing)
+
             Section {
                 TextField("HTTPS Webhook URL", text: $webhook)
                     .keyboardType(.URL)
@@ -32,11 +71,11 @@ struct SettingsView: View {
                     } catch { message = error.localizedDescription }
                 }
             } header: {
-                Text("Connection")
+                Text("Webhook (Optional)")
             } footer: {
                 Text("Your token stays in the Keychain and is sent as X-Pulsewire-Token. Changing the destination re-reads any unsent batch; previously delivered history is not resent.")
             }
-            .disabled(sync.isSyncing || testing)
+            .disabled(sync.isSyncing || testing || savingSlack)
 
             Section {
                 Button {
@@ -56,7 +95,7 @@ struct SettingsView: View {
                     if testing { ProgressView("Sending Test…") }
                     else { Label("Send Test Payload", systemImage: "paperplane") }
                 }
-                .disabled(!settings.isConfigured || testing || sync.isSyncing)
+                .disabled(!settings.isConfigured || testing || sync.isSyncing || savingSlack)
             } footer: {
                 Text("Uses the saved connection to send a clearly marked, synthetic step sample.")
             }
@@ -64,7 +103,11 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .task {
             webhook = settings.webhookURL
-            do { token = try settings.authToken ?? "" }
+            slackEnabled = settings.slackEnabled
+            do {
+                token = try settings.authToken ?? ""
+                slackToken = try settings.slackToken ?? ""
+            }
             catch { message = error.localizedDescription }
         }
         .alert("Connection", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {

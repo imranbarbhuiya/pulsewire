@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Pulsewire reads only the metrics you enable and sends them to your personal webhook.</string>
+	<string>Pulsewire reads the metrics you enable to sync to your webhook and, if enabled, calculate an HRV strain estimate for your Slack status.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

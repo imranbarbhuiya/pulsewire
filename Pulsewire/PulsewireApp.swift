@@ -16,7 +16,7 @@ struct PulsewireApp: App {
                     if phase == .active {
                         Task {
                             await HealthKitManager.shared.updateObservers()
-                            if AppSettings.shared.isConfigured && !AppSettings.shared.enabledMetrics.isEmpty {
+                            if AppSettings.shared.canSync && !AppSettings.shared.enabledMetrics.isEmpty {
                                 try? await SyncManager.shared.syncNow()
                             }
                         }

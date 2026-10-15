@@ -41,8 +41,22 @@ final class SyncManager {
         defer { isSyncing = false; syncProgress = "" }
         let settings = AppSettings.shared
         do {
-            guard let endpoint = settings.endpoint else { throw SyncError.notConfigured }
+            guard settings.canSync else { throw SyncError.notConfigured }
             guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
+            var slackError: (any Error)?
+            if settings.slackEnabled {
+                syncProgress = "Checking HRV for Slack…"
+                do {
+                    let readings = try await HealthKitManager.shared.recentHRV()
+                    try await SlackSyncManager.shared.update(from: readings)
+                } catch { slackError = error }
+            }
+            guard let endpoint = settings.endpoint else {
+                if let slackError { throw slackError }
+                settings.lastSyncDate = Date()
+                settings.lastSyncStatus = SlackSyncManager.shared.statusMessage
+                return
+            }
             let store = try SyncStore(file: storeFile)
             if let pending = store.pending,
                pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
@@ -82,6 +96,7 @@ final class SyncManager {
             }
             settings.lastSyncDate = Date()
             settings.lastSyncStatus = count == 0 ? "Up to date. No new readable data." : "Sent \(count) changes."
+            if let slackError { throw slackError }
         } catch {
             settings.lastSyncStatus = error.localizedDescription
             throw error
@@ -119,7 +134,7 @@ final class SyncManager {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -132,7 +147,7 @@ enum SyncError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured: "Enter a valid HTTPS webhook URL in Settings."
+        case .notConfigured: "Connect Slack or enter an HTTPS webhook URL in Settings."
         case .noMetrics: "Enable at least one metric to sync."
         case .unavailable: "Health data is unavailable. Unlock your iPhone and try again."
         case .invalidResponse: "The webhook returned an invalid response."

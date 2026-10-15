@@ -4,6 +4,7 @@ struct ContentView: View {
     @State private var settings = AppSettings.shared
     @State private var health = HealthKitManager.shared
     @State private var sync = SyncManager.shared
+    @State private var slack = SlackSyncManager.shared
     @State private var selection = 0
     @State private var feedback = 0
 
@@ -12,11 +13,11 @@ struct ContentView: View {
             Tab("Status", systemImage: "arrow.triangle.2.circlepath", value: 0) {
                 NavigationStack {
                     List {
-                        if !settings.isConfigured {
+                        if !settings.canSync {
                             ContentUnavailableView {
-                                Label("Connect Your Webhook", systemImage: "point.3.connected.trianglepath.dotted")
+                                Label("Connect a Destination", systemImage: "point.3.connected.trianglepath.dotted")
                             } description: {
-                                Text("Send the health metrics you choose directly to your own HTTPS endpoint.")
+                                Text("Update your Slack status from HRV, or send selected Health data to your own webhook.")
                             } actions: {
                                 Button("Open Settings") { selection = 2 }
                             }
@@ -52,9 +53,26 @@ struct ContentView: View {
                             } label: {
                                 Label("Sync Now", systemImage: "arrow.clockwise")
                             }
-                            .disabled(sync.isSyncing || !settings.isConfigured || settings.enabledMetrics.isEmpty)
+                            .disabled(sync.isSyncing || !settings.canSync || settings.enabledMetrics.isEmpty)
                             .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
                             .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
+                        }
+                        if settings.slackEnabled {
+                            Section {
+                                if let estimate = slack.estimate {
+                                    LabeledContent("HRV Strain", value: "\(estimate.score)/100")
+                                    LabeledContent("Baseline", value: "\(estimate.baselineDays) days")
+                                    LabeledContent("Reading") {
+                                        Text(estimate.date, format: .dateTime.month().day().hour().minute())
+                                    }
+                                }
+                                Text(slack.statusMessage)
+                                    .foregroundStyle(.secondary)
+                            } header: {
+                                Label("Slack", systemImage: "number")
+                            } footer: {
+                                Text("An estimate relative to your HRV baseline, not a measured stress percentage. Statuses expire 90 minutes after the reading. Updates depend on Health delivery and iOS background time.")
+                            }
                         }
                         Section {
                             LabeledContent("Enabled Metrics", value: "\(settings.enabledMetrics.count)")
@@ -86,11 +104,11 @@ struct ContentView: View {
                                         }
                                     }
                                 )) {
-                                    Label(metric.rawValue, systemImage: metric.sfSymbol)
+                                    Label(metric == .heartRateVariability ? "HRV (SDNN)" : metric.rawValue, systemImage: metric.sfSymbol)
                                 }
                             }
                         } footer: {
-                            Text("Only enabled metrics are sent. The first sync reads their available history in batches. Turning a metric off stops its background delivery.")
+                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Slack uses HRV (RMSSD) or Heart Rate Variability (SDNN). Turning a metric off stops its background delivery.")
                         }
                         Section {
                             Button {

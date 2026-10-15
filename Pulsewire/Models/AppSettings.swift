@@ -6,6 +6,13 @@ import Observation
 final class AppSettings {
     static let shared = AppSettings()
     
+    var slackEnabled: Bool {
+        didSet { UserDefaults.standard.set(slackEnabled, forKey: "slackEnabled") }
+    }
+
+    var canSync: Bool { isConfigured || slackEnabled }
+    var slackToken: String? { get throws { try KeychainHelper.shared.retrieve(key: "slackToken") } }
+
     var webhookURL: String {
         didSet {
             UserDefaults.standard.set(webhookURL, forKey: "webhookURL")
@@ -48,6 +55,7 @@ final class AppSettings {
     }
 
     private init() {
+        self.slackEnabled = UserDefaults.standard.bool(forKey: "slackEnabled")
         self.webhookURL = UserDefaults.standard.string(forKey: "webhookURL") ?? ""
         self.enabledMetrics = Set(UserDefaults.standard.array(forKey: "enabledMetrics") as? [String] ?? [])
         self.lastSyncDate = UserDefaults.standard.object(forKey: "lastSyncDate") as? Date
