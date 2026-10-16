@@ -153,4 +153,48 @@ struct WellnessEstimatesTests {
         #expect(try #require(first.stress?.value) <= 100)
     }
 
+    private func longDay(awakeHours: Int, sleepHours: Double = 8, elevated: Bool = true) -> (samples: [SyncPayload.HealthSample], now: Date) {
+        let wake = calendar.startOfDay(for: now).addingTimeInterval(6 * 3600)
+        let date = wake.addingTimeInterval(Double(awakeHours) * 3600)
+        var samples: [SyncPayload.HealthSample] = []
+        for day in 0...14 {
+            let morning = wake.addingTimeInterval(-Double(day) * 86_400)
+            let hours = day == 0 ? sleepHours : 8
+            samples += [sample(.sleepAnalysis, 3, date: morning.addingTimeInterval(-hours * 3600), duration: hours * 3600),
+                        sample(.restingHeartRate, 60, date: morning),
+                        sample(.heartRateVariabilityRMSSD, 45, date: morning.addingTimeInterval(-3600)),
+                        sample(.activeEnergy, 400, date: morning.addingTimeInterval(2 * 3600), duration: 6 * 3600)]
+            for hour in 0..<(day == 0 ? awakeHours : 16) {
+                let time = morning.addingTimeInterval(Double(hour) * 3600 + 30 * 60)
+                samples += [sample(.heartRateVariabilityRMSSD, day == 0 && elevated ? 33 : 45, date: time),
+                            sample(.heartRate, day == 0 && elevated ? 75 : 65, date: time, motion: "sedentary")]
+            }
+        }
+        return (samples, date)
+    }
+
+    @Test(arguments: [12, 16, 23])
+    func sustainedModerateStressAndTypicalActivityDoNotPinEnergyToZero(awakeHours: Int) throws {
+        let day = longDay(awakeHours: awakeHours)
+        let result = calculate(day.samples, at: day.now)
+        #expect(result.algorithm == "pulsewire-wellness-v2")
+        #expect(try #require(result.energy?.value) > 0)
+        #expect(try #require(result.energy?.value) < 100)
+        #expect(result.slackText.contains("Energy ~0 ") == false)
+    }
+
+    @Test func longerDaysStressAndSleepDebtStillReduceEnergy() throws {
+        let shortDay = longDay(awakeHours: 12)
+        let extendedDay = longDay(awakeHours: 23)
+        let calmDay = self.longDay(awakeHours: 23, elevated: false)
+        let shortSleep = self.longDay(awakeHours: 23, sleepHours: 4)
+        let shortEnergy = try #require(calculate(shortDay.samples, at: shortDay.now).energy?.value)
+        let longEnergy = try #require(calculate(extendedDay.samples, at: extendedDay.now).energy?.value)
+        let calmEnergy = try #require(calculate(calmDay.samples, at: calmDay.now).energy?.value)
+        let tiredEnergy = try #require(calculate(shortSleep.samples, at: shortSleep.now).energy?.value)
+        #expect(longEnergy < shortEnergy)
+        #expect(longEnergy < calmEnergy)
+        #expect(tiredEnergy < longEnergy)
+    }
+
 }

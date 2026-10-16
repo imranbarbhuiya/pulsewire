@@ -17,7 +17,7 @@ export const estimateScore = z.object({
 }).refine(value => Date.parse(value.validUntil) > Date.parse(value.measuredAt)
   && Date.parse(value.validUntil) - Date.parse(value.measuredAt) <= 90 * 60_000, 'Invalid estimate validity');
 export const estimates = z.object({
-  algorithm: z.literal('pulsewire-wellness-v1'), calculatedAt: timestamp,
+  algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2']), calculatedAt: timestamp,
   stress: estimateScore.nullish(), energy: estimateScore.nullish(),
   state: z.enum(['ready', 'active', 'calibrating', 'unavailable']),
   baselineDays: z.number().int().min(0).max(29),

@@ -34,7 +34,7 @@ export class Store {
     const current = (score: typeof value.stress) => score && Date.parse(score.validUntil) > now.getTime() ? score : null;
     return { ...value, stress: current(value.stress), energy: current(value.energy),
       stale: !current(value.stress) && !current(value.energy),
-      note: 'Personal heuristic estimates, not Welltory scores or measured psychological stress. Scores match the phone snapshot; do not recalculate them.' };
+      note: 'Personal heuristic estimates, not Welltory scores or measured psychological stress. Scores match the phone snapshot; do not recalculate them. Compare trends within the same algorithm version; a model update is not a physiological change.' };
   }
 
   async history(input: HistoryQuery) {

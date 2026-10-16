@@ -189,7 +189,10 @@ enum WellnessCalculator {
                     point = point.addingTimeInterval(15 * 60)
                 }
                 let naps = sleeps.filter { $0.start > sleep.end && $0.hours < 3 }.reduce(0) { $0 + $1.hours }
-                let value = clamp(weighted / weight - debt * 4 - awakeHours * 2 - activityDrain - stressDrain + min(10, naps * 8) + min(5, restRecharge))
+                let morningReserve = clamp(weighted / weight - debt * 4)
+                let accumulatedLoad = awakeHours * 2 + activityDrain + stressDrain
+                let remaining = morningReserve > 0 ? morningReserve * exp(-accumulatedLoad / morningReserve) : 0
+                let value = clamp(remaining + min(10, naps * 8) + min(5, restRecharge))
                 let freshSignal = [.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD].flatMap { values($0) }.filter { [.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD].contains($0.metric) && $0.value > 0 && now.timeIntervalSince($0.date) < 90 * 60 }.map(\.date).max()
                 if let freshSignal {
                     let coverage = awakeHours > 0 ? Double(covered) / max(1, awakeHours * 4) : 1
@@ -203,7 +206,7 @@ enum WellnessCalculator {
         let state = active ? "active" : stressScore != nil || energyScore != nil ? "ready" : baselineDays < 7 ? "calibrating" : "unavailable"
         if energyScore == nil { context.append("Energy needs a recent main sleep, seven prior sleep days and a recent heart signal.") }
         if stressScore == nil && !active { context.append("Stress needs recent HRV and seven prior days at a similar time.") }
-        return WellnessEstimates(algorithm: "pulsewire-wellness-v1", calculatedAt: now.ISO8601Format(), stress: stressScore,
+        return WellnessEstimates(algorithm: "pulsewire-wellness-v2", calculatedAt: now.ISO8601Format(), stress: stressScore,
             energy: energyScore, state: state, baselineDays: baselineDays, context: context,
             inputMetrics: grouped.keys.map(\.rawValue).sorted())
     }

@@ -402,3 +402,19 @@ test('estimate validation rejects invented ranges, activity stress and invalid t
   assert.equal((await handle(request('/api/health', { ...body(), estimates: { ...snapshot, state: 'active' } }))).status, 400);
   assert.equal((await store.status()).sampleCount, 0);
 });
+
+
+test('receiver accepts both old queued estimates and the proportional-drain algorithm', async () => {
+  const calculatedAt = new Date().toISOString();
+  const snapshot = { algorithm: 'pulsewire-wellness-v2', calculatedAt, state: 'ready', baselineDays: 14,
+    context: [], inputMetrics: ['Sleep Analysis', 'HRV (RMSSD)'],
+    energy: { value: 21, measuredAt: calculatedAt, validUntil: new Date(Date.parse(calculatedAt) + 60_000).toISOString(), confidence: 'medium' } };
+  const input = payload.parse({ ...body(), estimates: snapshot });
+  await ingest(input);
+  assert.equal((await store.estimates())?.algorithm, 'pulsewire-wellness-v2');
+  assert.equal((await store.estimates())?.energy?.value, 21);
+  const legacy = payload.parse({ ...input, estimates: { ...snapshot, algorithm: 'pulsewire-wellness-v1', calculatedAt: new Date(Date.parse(calculatedAt) - 1000).toISOString(), energy: { ...snapshot.energy, measuredAt: new Date(Date.parse(calculatedAt) - 1000).toISOString() } } });
+  await ingest(legacy);
+  assert.equal((await store.estimates())?.algorithm, 'pulsewire-wellness-v2');
+  assert.throws(() => payload.parse({ ...input, estimates: { ...snapshot, algorithm: 'invented-algorithm' } }));
+});
