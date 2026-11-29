@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @State private var settings = AppSettings.shared
@@ -113,6 +114,16 @@ struct SettingsView: View {
             } footer: {
                 Text("Uses the saved connection to send a clearly marked, synthetic step sample.")
             }
+
+            Section {
+                NavigationLink {
+                    SyncDiagnosticsView()
+                } label: {
+                    Label("Sync Diagnostics", systemImage: "stethoscope")
+                }
+            } footer: {
+                Text("View recent manual and background sync triggers, durations, and queue status. Raw health values and tokens are never logged.")
+            }
         }
         .navigationTitle("Settings")
         .task {
@@ -129,5 +140,74 @@ struct SettingsView: View {
         } message: { Text(message ?? "") }
         .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
         .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
+    }
+}
+
+struct SyncDiagnosticsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var sync = SyncManager.shared
+
+    private var refreshStatusText: String {
+        switch UIApplication.shared.backgroundRefreshStatus {
+        case .available: "Available"
+        case .denied: "Denied (Off in iOS Settings)"
+        case .restricted: "Restricted"
+        @unknown default: "Unknown"
+        }
+    }
+
+    var body: some View {
+        List {
+            Section("System") {
+                LabeledContent("Background App Refresh", value: refreshStatusText)
+                LabeledContent("Queued Outbox Batch", value: sync.hasPendingBatch ? "1 pending" : "Empty")
+                LabeledContent("Pending Unlock Retry", value: settings.pendingBackgroundSync ? "Yes" : "No")
+                if let bgDate = settings.lastBackgroundSyncDate {
+                    LabeledContent("Last Auto-Sync") {
+                        Text(bgDate, format: .dateTime.month().day().hour().minute())
+                    }
+                }
+            }
+
+            Section {
+                if sync.syncHistory.isEmpty {
+                    Text("No sync attempts recorded yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(sync.syncHistory) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Image(systemName: entry.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(entry.succeeded ? .green : .orange)
+                                Text(entry.trigger)
+                                    .font(.headline)
+                                Spacer()
+                                Text(entry.timestamp, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(entry.message)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("\(entry.changes) changes · \(entry.durationMs) ms")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                Text("Recent Sync Attempts (\(sync.syncHistory.count))")
+            }
+
+            if !sync.syncHistory.isEmpty {
+                Section {
+                    Button("Clear History", role: .destructive) {
+                        sync.clearDiagnostics()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Sync Diagnostics")
     }
 }

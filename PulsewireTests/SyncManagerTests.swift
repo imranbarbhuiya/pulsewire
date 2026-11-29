@@ -104,4 +104,21 @@ struct SyncManagerTests {
         #expect(reopened.pending == nil)
         #expect(try reopened.anchor(for: "Steps") == nil)
     }
+
+    @Test func diagnosticsHistoryPersistsCapsAt25AndClears() {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let manager = SyncManager(storeFile: file, token: { nil })
+        for i in 1...30 {
+            manager.recordLog(trigger: .backgroundRefresh, succeeded: true, changes: i, durationMs: 120, message: "Sync \(i)")
+        }
+        #expect(manager.syncHistory.count == 25)
+        #expect(manager.syncHistory.first?.changes == 30)
+        let reopened = SyncManager(storeFile: file, token: { nil })
+        #expect(reopened.syncHistory.count == 25)
+        #expect(reopened.syncHistory.first?.trigger == "BG Refresh")
+        reopened.clearDiagnostics()
+        #expect(SyncManager(storeFile: file, token: { nil }).syncHistory.isEmpty)
+    }
 }

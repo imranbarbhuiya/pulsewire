@@ -20,6 +20,29 @@ enum SyncTrigger: Sendable {
             false
         }
     }
+
+    var displayName: String {
+        switch self {
+        case .manual: "Manual"
+        case .foreground: "Foreground"
+        case .healthObserver: "HealthKit"
+        case .protectedDataAvailable: "Unlock"
+        case .backgroundRefresh: "BG Refresh"
+        case .backgroundProcessing: "BG Processing"
+        case .shortcut: "Shortcut"
+        }
+    }
+}
+
+struct SyncLogEntry: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let trigger: String
+    let isBackground: Bool
+    let succeeded: Bool
+    let changes: Int
+    let durationMs: Int
+    let message: String
 }
 
 @MainActor
@@ -29,12 +52,14 @@ final class SyncManager {
     var isSyncing = false
     var syncProgress = ""
     var estimates: WellnessEstimates?
+    var syncHistory: [SyncLogEntry] = []
     private var syncRequested = false
     private var fetchStarted = false
     private var activeSync: Task<Void, Error>?
     private let session: URLSession
     private let storeFile: URL
     private let estimatesFile: URL
+    private let diagnosticsFile: URL
     private let token: @MainActor () throws -> String?
 
     init(session: URLSession = .shared, storeFile: URL = URL.applicationSupportDirectory.appending(path: "Sync/state.json"),
@@ -42,11 +67,44 @@ final class SyncManager {
         self.token = token
         self.session = session
         self.storeFile = storeFile
-        self.estimatesFile = storeFile.deletingLastPathComponent().appending(path: "estimates.json")
+        let dir = storeFile.deletingLastPathComponent()
+        self.estimatesFile = dir.appending(path: "estimates.json")
+        self.diagnosticsFile = dir.appending(path: "diagnostics.json")
         if let data = try? Data(contentsOf: estimatesFile),
            let cached = try? JSONDecoder().decode(WellnessEstimates.self, from: data) {
             self.estimates = cached
         }
+        if let data = try? Data(contentsOf: diagnosticsFile),
+           let cached = try? JSONDecoder().decode([SyncLogEntry].self, from: data) {
+            self.syncHistory = cached
+        }
+    }
+
+    var hasPendingBatch: Bool {
+        (try? SyncStore(file: storeFile).pending) != nil
+    }
+
+    func recordLog(trigger: SyncTrigger, succeeded: Bool, changes: Int, durationMs: Int, message: String) {
+        let entry = SyncLogEntry(
+            id: UUID(),
+            timestamp: Date(),
+            trigger: trigger.displayName,
+            isBackground: trigger.isBackground,
+            succeeded: succeeded,
+            changes: changes,
+            durationMs: max(0, durationMs),
+            message: message
+        )
+        syncHistory.insert(entry, at: 0)
+        if syncHistory.count > 25 {
+            syncHistory = Array(syncHistory.prefix(25))
+        }
+        persistDiagnostics()
+    }
+
+    func clearDiagnostics() {
+        syncHistory.removeAll()
+        persistDiagnostics()
     }
 
     func handleObserverDelivery() async {
@@ -102,14 +160,15 @@ final class SyncManager {
     private func performSync(trigger: SyncTrigger) async throws {
         isSyncing = true
         defer { isSyncing = false; syncProgress = "" }
+        let startedAt = Date()
         let settings = AppSettings.shared
+        var count = 0
         do {
             guard settings.canSync else { throw SyncError.notConfigured }
             guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
 
             let endpoint = settings.endpoint
             var store: SyncStore?
-            var count = 0
 
             // Deliver any already-queued batch FIRST; SyncStore and Keychain are accessible after first unlock,
             // so pending uploads succeed even while the iPhone screen is locked.
@@ -230,6 +289,7 @@ final class SyncManager {
             }
 
             let now = Date()
+            let durationMs = Int(now.timeIntervalSince(startedAt) * 1000)
             settings.lastSyncDate = now
             if trigger.isBackground {
                 settings.lastBackgroundSyncDate = now
@@ -240,18 +300,24 @@ final class SyncManager {
             if endpoint == nil {
                 if let slackError { throw slackError }
                 settings.lastSyncStatus = SlackSyncManager.shared.statusMessage
+                recordLog(trigger: trigger, succeeded: true, changes: 0, durationMs: durationMs, message: settings.lastSyncStatus)
                 return
             }
 
             settings.lastSyncStatus = count == 0 ? "Up to date. No new readable data." : "Sent \(count) changes."
+            recordLog(trigger: trigger, succeeded: slackError == nil, changes: count, durationMs: durationMs,
+                      message: slackError.map { "Webhook synced; Slack: \($0.localizedDescription)" } ?? settings.lastSyncStatus)
             if let slackError { throw slackError }
         } catch {
+            let durationMs = Int(Date().timeIntervalSince(startedAt) * 1000)
             let locked = HealthKitManager.isProtectedDataInaccessible(error)
             if locked || trigger.isBackground {
                 settings.pendingBackgroundSync = true
                 BackgroundSyncScheduler.scheduleProcessing(earliest: 5 * 60)
                 BackgroundSyncScheduler.scheduleRefresh()
             }
+            let logMessage = locked ? "Deferred (iPhone locked)" : (error is CancellationError ? "Background window expired; rescheduled" : error.localizedDescription)
+            recordLog(trigger: trigger, succeeded: false, changes: count, durationMs: durationMs, message: logMessage)
             if trigger.isBackground && (locked || error is CancellationError) {
                 if settings.lastSyncDate == nil {
                     settings.lastSyncStatus = "Waiting for iPhone unlock to finish background sync."
@@ -277,14 +343,22 @@ final class SyncManager {
     }
 
     private func saveEstimates(_ snapshot: WellnessEstimates) {
-        let directory = estimatesFile.deletingLastPathComponent()
+        writeProtected(snapshot, to: estimatesFile)
+    }
+
+    private func persistDiagnostics() {
+        writeProtected(syncHistory, to: diagnosticsFile)
+    }
+
+    private func writeProtected<T: Encodable>(_ value: T, to file: URL) {
+        let directory = file.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var resource = URLResourceValues()
         resource.isExcludedFromBackup = true
         var excludedDirectory = directory
         try? excludedDirectory.setResourceValues(resource)
-        if let data = try? JSONEncoder().encode(snapshot) {
-            try? data.write(to: estimatesFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if let data = try? JSONEncoder().encode(value) {
+            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
