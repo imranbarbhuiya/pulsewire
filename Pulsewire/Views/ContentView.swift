@@ -73,6 +73,24 @@ struct ContentView: View {
                                     LabeledContent("Stress", value: estimate.stress.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? (estimate.state == "active" ? "Active / recovering" : "Unavailable"))
                                     LabeledContent("Energy", value: estimate.energy.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? "Unavailable")
                                 }
+                                if let readiness = estimate.readiness {
+                                    LabeledContent("Readiness", value: "~\(readiness.score)/100 · HRV \(readiness.status)")
+                                }
+                                if let sri = estimate.sleepRegularity {
+                                    LabeledContent("Sleep Regularity", value: "\(Int(sri.rounded()))/100")
+                                }
+                                if let hr = estimate.sleepingHeartRate {
+                                    LabeledContent("Sleeping HR", value: "\(hr.formatted(.number.precision(.fractionLength(0...1)))) bpm")
+                                }
+                                if let vitals = estimate.vitals {
+                                    LabeledContent("Overnight Vitals", value: vitals.outlierCount == 0 ? "Normal" : "\(vitals.status.capitalized) (\(vitals.outlierCount) shifted)")
+                                }
+                                if let load = estimate.trainingLoad, let ratio = load.ratio {
+                                    LabeledContent("Workload (7d/28d)", value: "\(ratio.formatted(.number.precision(.fractionLength(1...2))))× (\(load.source))")
+                                }
+                                if let balance = estimate.autonomicBalance, balance.observedMinutes > 0 {
+                                    LabeledContent("Daytime Balance", value: "\(balance.recoveryMinutes)m rest · \(balance.stressMinutes)m stress")
+                                }
                                 LabeledContent("Baseline", value: "\(estimate.baselineDays) days")
                                 ForEach(estimate.context, id: \.self) { Text($0).foregroundStyle(.secondary) }
                                 if settings.slackEnabled { Text(slack.statusMessage).foregroundStyle(.secondary) }

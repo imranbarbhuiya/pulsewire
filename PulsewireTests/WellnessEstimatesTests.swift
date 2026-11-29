@@ -177,7 +177,7 @@ struct WellnessEstimatesTests {
     func sustainedModerateStressAndTypicalActivityDoNotPinEnergyToZero(awakeHours: Int) throws {
         let day = longDay(awakeHours: awakeHours)
         let result = calculate(day.samples, at: day.now)
-        #expect(result.algorithm == "pulsewire-wellness-v2")
+        #expect(result.algorithm == "pulsewire-wellness-v3")
         #expect(try #require(result.energy?.value) > 0)
         #expect(try #require(result.energy?.value) < 100)
         #expect(result.slackText.contains("Energy ~0 ") == false)
@@ -199,14 +199,93 @@ struct WellnessEstimatesTests {
 
     @Test func baselineDaysNeverExceedsServerContractMaximum() {
         var samples: [SyncPayload.HealthSample] = []
-        for day in 1...29 {
+        for day in 1...65 {
             let start = now.addingTimeInterval(-Double(day) * 86_400 + 60)
             samples.append(sample(.sleepAnalysis, 3, date: start, duration: 7 * 3600))
         }
-        // Two main sleeps ending on the current day plus 29 prior calendar days.
         samples.append(sample(.sleepAnalysis, 3, date: now.addingTimeInterval(-16 * 3600), duration: 6 * 3600))
         samples.append(sample(.sleepAnalysis, 3, date: now.addingTimeInterval(-5 * 3600), duration: 4 * 3600))
         let result = calculate(samples)
-        #expect(result.baselineDays <= 29)
+        #expect(result.baselineDays <= 60)
+    }
+
+    @Test func v3ReadinessRollingHRVAndSWCDetectSuppressedWeekAgainst60DayBaseline() throws {
+        var samples: [SyncPayload.HealthSample] = []
+        for day in 0...45 {
+            let wake = now.addingTimeInterval(-Double(day) * 86_400 - 4 * 3600)
+            let sleepStart = wake.addingTimeInterval(-8 * 3600)
+            let overnightHRV = day < 5 ? 25.0 : 55.0
+            let overnightHR = day < 5 ? 64.0 : 54.0
+            samples += [
+                sample(.sleepAnalysis, 3, date: sleepStart, duration: 8 * 3600),
+                sample(.heartRateVariabilityRMSSD, overnightHRV, date: sleepStart.addingTimeInterval(4 * 3600)),
+                sample(.heartRate, overnightHR, date: sleepStart.addingTimeInterval(2 * 3600)),
+                sample(.heartRate, overnightHR, date: sleepStart.addingTimeInterval(4 * 3600)),
+                sample(.heartRate, overnightHR, date: sleepStart.addingTimeInterval(6 * 3600)),
+                sample(.heartRate, 65, date: now.addingTimeInterval(-Double(day) * 86_400 - 600), motion: "sedentary"),
+                sample(.heartRateVariabilityRMSSD, 45, date: now.addingTimeInterval(-Double(day) * 86_400 - 600))
+            ]
+        }
+        let result = calculate(samples)
+        let readiness = try #require(result.readiness)
+        #expect(readiness.status == "suppressed")
+        #expect(readiness.nightsInWindow >= 5)
+        #expect(try #require(readiness.hrv7dRollingMs) < #require(readiness.hrvBaselineMs))
+        #expect(result.sleepingHeartRate == 64.0)
+        #expect(result.baselineDays >= 30)
+    }
+
+    @Test func v3SleepRegularityIndexRewardsConsistentScheduleOverIrregularSchedule() throws {
+        let consistent = history()
+        var irregular: [SyncPayload.HealthSample] = []
+        for day in 0...14 {
+            let shift = day.isMultiple(of: 2) ? 0.0 : 5.0 * 3600
+            let date = now.addingTimeInterval(-Double(day) * 86_400 - 600)
+            irregular += [
+                sample(.heartRateVariabilityRMSSD, 45, date: date),
+                sample(.heartRate, 65, date: date, motion: "sedentary"),
+                sample(.restingHeartRate, 60, date: date.addingTimeInterval(-6 * 3600)),
+                sample(.sleepAnalysis, 3, date: date.addingTimeInterval(-12 * 3600 - shift), duration: 8 * 3600)
+            ]
+        }
+        let consistentSRI = try #require(calculate(consistent).sleepRegularity)
+        let irregularSRI = try #require(calculate(irregular).sleepRegularity)
+        #expect(consistentSRI >= 90)
+        #expect(irregularSRI < consistentSRI - 20)
+    }
+
+    @Test func v3BanisterTrimpAndEwmaTrackCardiovascularStrainAndMultiVitalOutliers() throws {
+        var samples = history()
+        // Add 14 days of workout HR intervals to build TRIMP baseline, plus heavier load today
+        for day in 0...14 {
+            let sessionStart = now.addingTimeInterval(-Double(day) * 86_400 - 3 * 3600)
+            let minutes = day == 0 ? 45 : 20
+            let hr = day == 0 ? 155.0 : 125.0
+            for m in 0...minutes {
+                samples.append(sample(.heartRate, hr, date: sessionStart.addingTimeInterval(Double(m) * 60), motion: "active"))
+            }
+            samples.append(sample(.sleepingWristTemperature, day == 0 ? 37.4 : 36.2, date: now.addingTimeInterval(-Double(day) * 86_400 - 6 * 3600)))
+            samples.append(sample(.respiratoryRate, day == 0 ? 21.0 : 14.5, date: now.addingTimeInterval(-Double(day) * 86_400 - 6 * 3600)))
+        }
+        let result = calculate(samples)
+        let load = try #require(result.trainingLoad)
+        #expect(load.source == "trimp")
+        #expect(load.todayTrimp > 0)
+        #expect(try #require(load.ratio) > 1.0)
+        let vitals = try #require(result.vitals)
+        #expect(vitals.status == "elevated")
+        #expect(vitals.outlierCount >= 2)
+        #expect(vitals.outliers.contains("Sleeping Wrist Temperature"))
+        #expect(vitals.outliers.contains("Respiratory Rate"))
+        #expect(result.stress?.confidence == "low")
+    }
+
+    @Test func v3AutonomicBalanceTracksStressAndRecoveryMinutes() throws {
+        let stressedDay = longDay(awakeHours: 12, elevated: true)
+        let calmDay = longDay(awakeHours: 12, elevated: false)
+        let stressedBalance = try #require(calculate(stressedDay.samples, at: stressedDay.now).autonomicBalance)
+        let calmBalance = try #require(calculate(calmDay.samples, at: calmDay.now).autonomicBalance)
+        #expect(stressedBalance.observedMinutes > 0)
+        #expect(stressedBalance.stressMinutes > calmBalance.stressMinutes)
     }
 }

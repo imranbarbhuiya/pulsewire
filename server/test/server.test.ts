@@ -459,3 +459,33 @@ test('receiver accepts both old queued estimates and the proportional-drain algo
   assert.equal((await store.estimates())?.algorithm, 'pulsewire-wellness-v2');
   assert.throws(() => payload.parse({ ...input, estimates: { ...snapshot, algorithm: 'invented-algorithm' } }));
 });
+
+test('receiver accepts pulsewire-wellness-v3 with readiness, SRI, TRIMP workload, vitals and autonomic balance', async () => {
+  const calculatedAt = new Date().toISOString();
+  const v3 = {
+    algorithm: 'pulsewire-wellness-v3' as const,
+    calculatedAt,
+    state: 'ready' as const,
+    baselineDays: 45,
+    context: [],
+    inputMetrics: ['Sleep Analysis', 'Heart Rate', 'HRV (RMSSD)'] as const,
+    stress: { value: 32, measuredAt: calculatedAt, validUntil: new Date(Date.parse(calculatedAt) + 60_000).toISOString(), confidence: 'high' as const },
+    energy: { value: 76, measuredAt: calculatedAt, validUntil: new Date(Date.parse(calculatedAt) + 60_000).toISOString(), confidence: 'high' as const },
+    readiness: { score: 82, status: 'normal' as const, hrv7dRollingMs: 52.3, hrvBaselineMs: 50.1, hrv7dCVPercent: 4.2, nightsInWindow: 7 },
+    sleepRegularity: 88.5,
+    sleepingHeartRate: 53.5,
+    trainingLoad: { todayTrimp: 42.1, acute7d: 38.4, chronic28d: 34.0, ratio: 1.1, source: 'trimp' as const },
+    vitals: { status: 'normal' as const, outlierCount: 0, outliers: [] },
+    autonomicBalance: { stressMinutes: 30, recoveryMinutes: 120, activeMinutes: 45, observedMinutes: 240 }
+  };
+  const input = payload.parse({ ...body(), estimates: v3 });
+  await ingest(input);
+  const stored = await store.estimates();
+  assert.equal(stored?.algorithm, 'pulsewire-wellness-v3');
+  assert.equal(stored?.readiness?.score, 82);
+  assert.equal(stored?.sleepRegularity, 88.5);
+  assert.equal(stored?.sleepingHeartRate, 53.5);
+  assert.equal(stored?.trainingLoad?.source, 'trimp');
+  assert.equal(stored?.vitals?.status, 'normal');
+  assert.equal(stored?.autonomicBalance?.recoveryMinutes, 120);
+});

@@ -18,12 +18,44 @@ export const estimateScore = z.object({
   confidence: z.enum(['low', 'medium', 'high'])
 }).refine(value => Date.parse(value.validUntil) > Date.parse(value.measuredAt)
   && Date.parse(value.validUntil) - Date.parse(value.measuredAt) <= 90 * 60_000, 'Invalid estimate validity');
+export const readinessEstimate = z.object({
+  score: z.number().int().min(0).max(100),
+  status: z.enum(['normal', 'suppressed', 'elevated']),
+  hrv7dRollingMs: z.number().finite().positive().nullish(),
+  hrvBaselineMs: z.number().finite().positive().nullish(),
+  hrv7dCVPercent: z.number().finite().min(0).max(100).nullish(),
+  nightsInWindow: z.number().int().min(0).max(7)
+});
+export const trainingLoadEstimate = z.object({
+  todayTrimp: z.number().finite().min(0),
+  acute7d: z.number().finite().min(0),
+  chronic28d: z.number().finite().min(0),
+  ratio: z.number().finite().min(0).nullish(),
+  source: z.enum(['trimp', 'activeEnergy', 'exercise', 'steps'])
+});
+export const vitalsSummaryEstimate = z.object({
+  status: z.enum(['normal', 'mild', 'elevated']),
+  outlierCount: z.number().int().min(0).max(10),
+  outliers: z.array(z.string().max(64)).max(10)
+});
+export const autonomicBalanceEstimate = z.object({
+  stressMinutes: z.number().int().min(0).max(2400),
+  recoveryMinutes: z.number().int().min(0).max(2400),
+  activeMinutes: z.number().int().min(0).max(2400),
+  observedMinutes: z.number().int().min(0).max(2400)
+});
 export const estimates = z.object({
-  algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2']), calculatedAt: timestamp,
+  algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2', 'pulsewire-wellness-v3']), calculatedAt: timestamp,
   stress: estimateScore.nullish(), energy: estimateScore.nullish(),
   state: z.enum(['ready', 'active', 'calibrating', 'unavailable']),
-  baselineDays: z.number().int().min(0).max(30),
-  context: z.array(z.string().max(256)).max(10), inputMetrics: z.array(metric).max(metrics.length)
+  baselineDays: z.number().int().min(0).max(60),
+  context: z.array(z.string().max(256)).max(12), inputMetrics: z.array(metric).max(metrics.length),
+  readiness: readinessEstimate.nullish(),
+  sleepRegularity: z.number().finite().min(0).max(100).nullish(),
+  sleepingHeartRate: z.number().finite().positive().max(250).nullish(),
+  trainingLoad: trainingLoadEstimate.nullish(),
+  vitals: vitalsSummaryEstimate.nullish(),
+  autonomicBalance: autonomicBalanceEstimate.nullish()
 }).superRefine((value, ctx) => {
   for (const score of [value.stress, value.energy]) {
     if (score && Date.parse(score.measuredAt) > Date.parse(value.calculatedAt)) {

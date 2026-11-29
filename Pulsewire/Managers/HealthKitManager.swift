@@ -75,7 +75,7 @@ final class HealthKitManager {
 
     func estimateReadings(now: Date = .now) async throws -> [WellnessCalculator.Reading] {
         guard isAvailable else { throw SyncError.unavailable }
-        let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-29 * 86_400), end: now, options: .strictStartDate)
+        let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-Double(WellnessCalculator.lookbackDays) * 86_400), end: now, options: .strictStartDate)
         let recentActivityCutoff = now.addingTimeInterval(-48 * 3600)
         let activityMetrics: Set<HealthMetric> = [.activeEnergy, .exerciseMinutes, .steps]
         let metricsToQuery = enabledMetrics.filter { WellnessCalculator.usedMetrics.contains($0) }
