@@ -84,6 +84,7 @@ function authorizePage(params: {
   </div>
   ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
   <form method="POST" action="/oauth/authorize">
+    <input type="text" name="username" value="pulsewire" autocomplete="username" hidden>
     <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}">
     <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}">
     <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}">
@@ -100,12 +101,18 @@ function authorizePage(params: {
 </html>`;
 }
 
-function htmlResponse(html: string, status = 200) {
+function htmlResponse(html: string, redirectUri: string, status = 200) {
+  let redirectOrigin = '';
+  try {
+    redirectOrigin = ` ${new URL(redirectUri).origin}`;
+  } catch {
+    redirectOrigin = '';
+  }
   return new Response(html, {
     status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${redirectOrigin}; frame-ancestors 'none'`,
       'x-frame-options': 'DENY'
     }
   });
@@ -202,7 +209,7 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
       if (responseType !== 'code' || method !== 'S256' || codeChallenge.length < 32 || codeChallenge.length > 128) {
         return Response.json({ error: 'invalid_request', error_description: 'PKCE S256 authorization code flow required' }, { status: 400 });
       }
-      return htmlResponse(authorizePage({ clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource }));
+      return htmlResponse(authorizePage({ clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource }), redirectUri);
     }
 
     if (request.method === 'POST') {
@@ -229,7 +236,7 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
         return htmlResponse(authorizePage({
           clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource,
           error: 'Invalid MCP_TOKEN. Check your Pulsewire server secret and try again.'
-        }), 401);
+        }), redirectUri, 401);
       }
       const code = randomBytes(32).toString('base64url');
       store.createOAuthCode(sha256Hex(code), clientId, redirectUri, codeChallenge, resource || null);
