@@ -79,8 +79,8 @@ Flow: Apple Watch → iPhone HealthKit → Pulsewire → Cloudflare Worker → S
 
 ### Deploy the receiver (Cloudflare Workers Free plan)
 
-1. In the Cloudflare Dashboard, go to **Workers & Pages → Create → Import a repository** (or deploy locally with `cd server && npx wrangler login && npx wrangler deploy`), setting **Root Directory** to `server` and build command to `npm run check`.
-2. Add production secrets/variables from `server/.env.example` in **Worker → Settings → Variables and Secrets** (or via `npx wrangler secret put <NAME>`):
+1. In the Cloudflare Dashboard, go to **Workers & Pages → Create → Import a repository** (or deploy locally with `cd server && bunx wrangler login && bunx wrangler deploy`), setting **Path** to `/server`, build command to `bun run check`, and deploy command to `bunx wrangler deploy`.
+2. Add production secrets/variables from `server/.env.example` in **Worker → Settings → Variables and Secrets** (or via `bunx wrangler secret put <NAME>`):
    - `PUBLIC_URL`: your stable HTTPS origin (e.g. `https://pulsewire-server.<your-subdomain>.workers.dev` or your custom domain)
    - `INGEST_TOKEN`, `MCP_TOKEN`, `CRON_SECRET`: **three different** random values of at least 32 characters (`openssl rand -hex 32` for each)
    - Optional Grokbot webhook credentials (`GROK_WEBHOOK_URL` + `GROK_WEBHOOK_TOKEN` or `GROK_WEBHOOK_SECRET`)
