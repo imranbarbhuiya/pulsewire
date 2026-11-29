@@ -2,7 +2,9 @@ import { z } from 'zod';
 
 export const metrics = ['Sleep Analysis', 'Heart Rate', 'Resting Heart Rate', 'Heart Rate Variability',
   'HRV (RMSSD)', 'Walking Heart Rate', 'Blood Oxygen', 'Sleeping Wrist Temperature',
-  'Respiratory Rate', 'Steps', 'Active Energy', 'Exercise Minutes', 'Workouts', 'Mindful Minutes'] as const;
+  'Respiratory Rate', 'Steps', 'Active Energy', 'Exercise Minutes', 'Workouts', 'Mindful Minutes',
+  'Heart Rate Recovery', 'VO2 Max', 'Workout Effort', 'Estimated Workout Effort',
+  'Breathing Disturbances', 'Time in Daylight'] as const;
 export const metric = z.enum(metrics);
 export const timestamp = z.iso.datetime({ offset: true });
 export const sample = z.object({

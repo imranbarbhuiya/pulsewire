@@ -17,7 +17,13 @@ struct SyncPayloadTests {
             (.respiratoryRate, .respiratoryRate, .count().unitDivided(by: .minute()), 16),
             (.steps, .stepCount, .count(), 100),
             (.activeEnergy, .activeEnergyBurned, .kilocalorie(), 80),
-            (.exerciseMinutes, .appleExerciseTime, .minute(), 30)
+            (.exerciseMinutes, .appleExerciseTime, .minute(), 30),
+            (.heartRateRecovery, .heartRateRecoveryOneMinute, .count().unitDivided(by: .minute()), 32),
+            (.vo2Max, .vo2Max, HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute())), 46.5),
+            (.workoutEffort, .workoutEffortScore, .appleEffortScore(), 7),
+            (.estimatedWorkoutEffort, .estimatedWorkoutEffortScore, .appleEffortScore(), 6),
+            (.breathingDisturbances, .appleSleepingBreathingDisturbances, .count(), 4),
+            (.timeInDaylight, .timeInDaylight, .minute(), 45)
         ]
         for (metric, type, unit, value) in cases {
             let sample = HKQuantitySample(type: HKQuantityType(type), quantity: HKQuantity(unit: unit, doubleValue: value), start: date, end: date)

@@ -94,7 +94,7 @@ struct SyncPayload: Codable, Sendable {
 
     static func preferredUnit(for quantityType: HKQuantityType) -> HKUnit {
         switch quantityType {
-        case HKQuantityType(.heartRate), HKQuantityType(.restingHeartRate), HKQuantityType(.walkingHeartRateAverage):
+        case HKQuantityType(.heartRate), HKQuantityType(.restingHeartRate), HKQuantityType(.walkingHeartRateAverage), HKQuantityType(.heartRateRecoveryOneMinute):
             return HKUnit.count().unitDivided(by: .minute())
         case HKQuantityType(.heartRateVariabilitySDNN), HKQuantityType(.heartRateVariabilityRMSSD):
             return .secondUnit(with: .milli)
@@ -104,12 +104,16 @@ struct SyncPayload: Codable, Sendable {
             return .degreeCelsius()
         case HKQuantityType(.respiratoryRate):
             return HKUnit.count().unitDivided(by: .minute())
-        case HKQuantityType(.stepCount):
+        case HKQuantityType(.stepCount), HKQuantityType(.appleSleepingBreathingDisturbances):
             return .count()
         case HKQuantityType(.activeEnergyBurned):
             return .kilocalorie()
-        case HKQuantityType(.appleExerciseTime):
+        case HKQuantityType(.appleExerciseTime), HKQuantityType(.timeInDaylight):
             return .minute()
+        case HKQuantityType(.vo2Max):
+            return HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute()))
+        case HKQuantityType(.workoutEffortScore), HKQuantityType(.estimatedWorkoutEffortScore):
+            return .appleEffortScore()
         default:
             return .count()
         }

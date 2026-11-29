@@ -16,6 +16,12 @@ enum HealthMetric: String, CaseIterable, Identifiable, Sendable {
     case exerciseMinutes = "Exercise Minutes"
     case workouts = "Workouts"
     case mindfulMinutes = "Mindful Minutes"
+    case heartRateRecovery = "Heart Rate Recovery"
+    case vo2Max = "VO2 Max"
+    case workoutEffort = "Workout Effort"
+    case estimatedWorkoutEffort = "Estimated Workout Effort"
+    case breathingDisturbances = "Breathing Disturbances"
+    case timeInDaylight = "Time in Daylight"
     
     var id: String { rawValue }
     
@@ -49,6 +55,18 @@ enum HealthMetric: String, CaseIterable, Identifiable, Sendable {
             return HKWorkoutType.workoutType()
         case .mindfulMinutes:
             return HKCategoryType(.mindfulSession)
+        case .heartRateRecovery:
+            return HKQuantityType(.heartRateRecoveryOneMinute)
+        case .vo2Max:
+            return HKQuantityType(.vo2Max)
+        case .workoutEffort:
+            return HKQuantityType(.workoutEffortScore)
+        case .estimatedWorkoutEffort:
+            return HKQuantityType(.estimatedWorkoutEffortScore)
+        case .breathingDisturbances:
+            return HKQuantityType(.appleSleepingBreathingDisturbances)
+        case .timeInDaylight:
+            return HKQuantityType(.timeInDaylight)
         }
     }
     
@@ -67,6 +85,11 @@ enum HealthMetric: String, CaseIterable, Identifiable, Sendable {
         case .exerciseMinutes: return "figure.run"
         case .workouts: return "sportscourt.fill"
         case .mindfulMinutes: return "brain.head.profile"
+        case .heartRateRecovery: return "arrow.down.heart.fill"
+        case .vo2Max: return "figure.highintensity.intervaltraining"
+        case .workoutEffort, .estimatedWorkoutEffort: return "gauge.with.needle.fill"
+        case .breathingDisturbances: return "zzz"
+        case .timeInDaylight: return "sun.max.fill"
         }
     }
 }
