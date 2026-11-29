@@ -99,6 +99,30 @@ export const changesQuery = filters.extend({
   cursor: z.string().max(512).optional(), limit: z.number().int().min(1).max(500).default(100)
 });
 export type ChangesQuery = z.infer<typeof changesQuery>;
+export const dailySummaryQuery = z.object({
+  from: timestamp,
+  to: timestamp,
+  timezone: z.string().min(1).max(128).optional()
+}).refine(value => Date.parse(value.to) >= Date.parse(value.from)
+  && Date.parse(value.to) - Date.parse(value.from) <= 92 * 86_400_000, 'Date range must be between 0 and 92 days');
+export type DailySummaryQuery = z.infer<typeof dailySummaryQuery>;
+export const wellnessTrendsQuery = z.object({
+  days: z.number().int().min(1).max(60).default(14)
+});
+export type WellnessTrendsQuery = z.infer<typeof wellnessTrendsQuery>;
+export const logHealthNoteInput = z.object({
+  timestamp: timestamp.optional(),
+  tags: z.array(z.string().trim().min(1).max(40).regex(/^[a-z0-9_-]+$/i, 'Tags must be alphanumeric, hyphen, or underscore')).max(12).default([]),
+  note: z.string().trim().max(500).default('')
+}).refine(value => value.tags.length > 0 || value.note.length > 0, 'Provide at least one tag or a note');
+export type LogHealthNoteInput = z.infer<typeof logHealthNoteInput>;
+export const healthNotesQuery = z.object({
+  from: timestamp.optional(),
+  to: timestamp.optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
+  limit: z.number().int().min(1).max(200).default(50)
+}).refine(value => !value.from || !value.to || Date.parse(value.to) >= Date.parse(value.from), 'Invalid date range');
+export type HealthNotesQuery = z.infer<typeof healthNotesQuery>;
 export const subscription = z.object({
   name: z.literal('health.updated'), arguments: filters.default({ metrics: [] }),
   delivery: z.object({ mode: z.literal('webhook'), url: z.url(),

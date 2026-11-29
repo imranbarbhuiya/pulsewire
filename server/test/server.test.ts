@@ -55,7 +55,7 @@ async function rpcBody(response: Response) {
 before(async () => { await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8')); });
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
-  await db.exec('TRUNCATE batches, samples, events, subscriptions, deliveries RESTART IDENTITY CASCADE; UPDATE delivery_gate SET next_grok_at = now()');
+  await db.exec('TRUNCATE batches, samples, events, subscriptions, deliveries, context_notes RESTART IDENTITY CASCADE; UPDATE delivery_gate SET next_grok_at = now()');
 });
 after(async () => { await Promise.all(tasks); await db.close(); });
 
@@ -343,9 +343,10 @@ test('MCP 2026 discovery exposes tools and optional events; legacy tools still w
   assert.ok(discovered.result.capabilities.events);
   const listed = await rpcBody(await handle(rpc('tools/list')));
   assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name).sort(),
-    ['get_health_changes', 'get_health_history', 'get_latest_health', 'get_sync_status']);
+    ['get_daily_summary', 'get_health_changes', 'get_health_history', 'get_health_notes',
+      'get_latest_health', 'get_sync_status', 'get_wellness_trends', 'log_health_note']);
   const old = await rpcBody(await handle(rpc('tools/list', {}, false)));
-  assert.equal(old.result.tools.length, 4);
+  assert.equal(old.result.tools.length, 8);
   await ingest();
   const called = await rpcBody(await handle(rpc('tools/call', { name: 'get_latest_health', arguments: { metrics: [] } })));
   assert.equal(called.result.structuredContent.samples.length, 1);
@@ -374,7 +375,7 @@ test('MCP Events can be disabled without losing tools', async () => {
   const handle = createApp(store, { ...config, MCP_EVENTS_ENABLED: 'false' }, task => { tasks.push(task); }, noNetwork);
   const discovered = await rpcBody(await handle(rpc('server/discover')));
   assert.equal(discovered.result.capabilities.events, undefined);
-  assert.equal((await rpcBody(await handle(rpc('tools/list')))).result.tools.length, 4);
+  assert.equal((await rpcBody(await handle(rpc('tools/list')))).result.tools.length, 8);
   await store.subscribe('https://callback.example.invalid/hook', encryptSecret(config.GROK_WEBHOOK_SECRET!, config.EVENT_SECRET_KEY!), [], 60_000);
   await ingest(body(), randomUUID(), false);
   let sent = false;
@@ -488,4 +489,88 @@ test('receiver accepts pulsewire-wellness-v3 with readiness, SRI, TRIMP workload
   assert.equal(stored?.trainingLoad?.source, 'trimp');
   assert.equal(stored?.vitals?.status, 'normal');
   assert.equal(stored?.autonomicBalance?.recoveryMinutes, 120);
+});
+
+test('get_daily_summary deduplicates overlapping sources, unions sleep stages and attaches context notes', async () => {
+  const day1 = '2026-01-10T08:00:00Z';
+  const day2 = '2026-01-11T08:00:00Z';
+  const input = payload.parse({
+    version: 1, deviceTimezone: 'UTC', syncTimestamp: day2,
+    samples: [
+      // Watch has 2 days of Steps; iPhone has 1 overlapping day -> Watch wins, no double counting
+      { id: randomUUID(), type: 'Steps', timestamp: day1, value: 4000, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },
+      { id: randomUUID(), type: 'Steps', timestamp: day2, value: 6500, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },
+      { id: randomUUID(), type: 'Steps', timestamp: day2, value: 6200, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.iphone' } },
+      // Overlapping sleep segments: 23:00-05:00 + 03:00-07:00 => 8h union, not 10h
+      { id: randomUUID(), type: 'Sleep Analysis', timestamp: '2026-01-10T23:00:00Z', endTimestamp: '2026-01-11T05:00:00Z', value: 3, metadata: { stage: 'core', sourceBundleIdentifier: 'com.apple.watch' } },
+      { id: randomUUID(), type: 'Sleep Analysis', timestamp: '2026-01-11T03:00:00Z', endTimestamp: '2026-01-11T07:00:00Z', value: 5, metadata: { stage: 'rem', sourceBundleIdentifier: 'com.apple.watch' } },
+      { id: randomUUID(), type: 'Heart Rate Recovery', timestamp: '2026-01-11T10:00:00Z', value: 34, unit: 'count/min', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },
+      { id: randomUUID(), type: 'Time in Daylight', timestamp: '2026-01-11T12:00:00Z', value: 40, unit: 'min', metadata: { sourceBundleIdentifier: 'com.apple.watch' } }
+    ],
+    deletedSamples: []
+  });
+  await ingest(input, randomUUID(), false);
+  const handle = app();
+  const logged = await rpcBody(await handle(rpc('tools/call', {
+    name: 'log_health_note',
+    arguments: { timestamp: '2026-01-11T21:00:00Z', tags: ['Alcohol', 'late_meal'], note: 'Two drinks at dinner' }
+  })));
+  assert.deepEqual(logged.result.structuredContent.tags, ['alcohol', 'late_meal']);
+
+  const summaryRes = await rpcBody(await handle(rpc('tools/call', {
+    name: 'get_daily_summary',
+    arguments: { from: '2026-01-10T00:00:00Z', to: '2026-01-12T00:00:00Z', timezone: 'UTC' }
+  })));
+  const summary = summaryRes.result.structuredContent;
+  assert.equal(summary.sourcesByMetric['Steps'], 'com.apple.watch');
+  const jan11 = summary.days.find((d: { date: string }) => d.date === '2026-01-11');
+  assert.equal(jan11.activity.steps, 6500);
+  assert.equal(jan11.activity.daylightMinutes, 40);
+  assert.equal(jan11.sleep.hours, 8);
+  assert.equal(jan11.heart.hrr1MinBpm, 34);
+  assert.equal(jan11.notes.length, 1);
+  assert.equal(jan11.notes[0].note, 'Two drinks at dinner');
+
+  const notesRes = await rpcBody(await handle(rpc('tools/call', {
+    name: 'get_health_notes',
+    arguments: { tags: ['alcohol'] }
+  })));
+  assert.equal(notesRes.result.structuredContent.notes.length, 1);
+});
+
+test('get_wellness_trends aggregates daily estimate snapshots and averages', async () => {
+  const now = Date.now();
+  const mkSnap = (daysAgo: number, stress: number, energy: number, readiness: number, vitalsStatus: 'normal' | 'elevated') => {
+    const t = new Date(now - daysAgo * 86_400_000).toISOString();
+    const validUntil = new Date(now - daysAgo * 86_400_000 + 60 * 60_000).toISOString();
+    return {
+      algorithm: 'pulsewire-wellness-v3' as const,
+      calculatedAt: t,
+      state: 'ready' as const,
+      baselineDays: 30,
+      context: [],
+      inputMetrics: ['Sleep Analysis', 'HRV (RMSSD)'] as const,
+      stress: { value: stress, measuredAt: t, validUntil, confidence: 'high' as const },
+      energy: { value: energy, measuredAt: t, validUntil, confidence: 'high' as const },
+      readiness: { score: readiness, status: 'normal' as const, hrv7dRollingMs: 50, hrvBaselineMs: 49, hrv7dCVPercent: 3.5, nightsInWindow: 7 },
+      sleepRegularity: 86,
+      sleepingHeartRate: 54,
+      vitals: { status: vitalsStatus, outlierCount: vitalsStatus === 'elevated' ? 2 : 0, outliers: vitalsStatus === 'elevated' ? ['Sleeping Wrist Temperature', 'Overnight Heart Rate'] : [] }
+    };
+  };
+  await ingest(payload.parse({ ...body(), samples: [], estimates: mkSnap(2, 40, 70, 75, 'normal') }), randomUUID(), false);
+  await ingest(payload.parse({ ...body(), samples: [], estimates: mkSnap(1, 60, 50, 65, 'elevated') }), randomUUID(), false);
+  await ingest(payload.parse({ ...body(), samples: [], estimates: mkSnap(0, 20, 90, 85, 'normal') }), randomUUID(), false);
+
+  const handle = app();
+  const res = await rpcBody(await handle(rpc('tools/call', {
+    name: 'get_wellness_trends',
+    arguments: { days: 7 }
+  })));
+  const trends = res.result.structuredContent;
+  assert.equal(trends.days.length, 3);
+  assert.equal(trends.summary.avgStress, 40);
+  assert.equal(trends.summary.avgEnergy, 70);
+  assert.equal(trends.summary.avgReadiness, 75);
+  assert.equal(trends.summary.elevatedVitalsDays, 1);
 });

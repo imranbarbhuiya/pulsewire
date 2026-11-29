@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { changesQuery, filters, historyQuery, metrics, subscription } from './contracts.js';
+import {
+  changesQuery, dailySummaryQuery, filters, healthNotesQuery,
+  historyQuery, logHealthNoteInput, metrics, subscription, wellnessTrendsQuery
+} from './contracts.js';
 import { callbackURL, encryptSecret, verifyCallback, type Config } from './delivery.js';
 import type { Store } from './store.js';
 
@@ -54,6 +57,45 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
         }
         throw error;
       }
+    });
+    server.registerTool('get_daily_summary', {
+      description: 'Per-day rolled-up health summary over a date range (up to 92 days) with single-source HealthKit provenance deduplication, unioned sleep duration/timing, heart/HRV/vitals medians, activity/workouts, and any logged context notes.',
+      inputSchema: dailySummaryQuery,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      try {
+        const result = await store.dailySummary(input);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      } catch (error) {
+        if (error instanceof RangeError) {
+          return { isError: true, content: [{ type: 'text', text: 'Invalid timezone identifier' }] };
+        }
+        throw error;
+      }
+    });
+    server.registerTool('get_wellness_trends', {
+      description: 'Daily history and averages of phone-calculated wellness estimates over the past 1-60 days, including stress, energy, readiness (7d rolling HRV vs 60d SWC), sleep regularity (SRI), sleeping HR, TRIMP workload ratio, and overnight vitals status.',
+      inputSchema: wellnessTrendsQuery,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      const result = await store.wellnessTrends(input);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    });
+    server.registerTool('log_health_note', {
+      description: 'Record a lightweight lifestyle or symptom context tag/note (e.g. alcohol, late_meal, caffeine, travel, sick, hard_workout, high_stress) to correlate with overnight HRV, sleeping HR, temperature, and energy trends.',
+      inputSchema: logHealthNoteInput,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      const result = await store.logNote(input);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    });
+    server.registerTool('get_health_notes', {
+      description: 'Query logged lifestyle or symptom context notes and tags by date range and optional tag filter.',
+      inputSchema: healthNotesQuery,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+    }, async input => {
+      const result = { notes: await store.getNotes(input) };
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
     });
 
     if (config.MCP_EVENTS_ENABLED === 'true') {

@@ -58,6 +58,15 @@ CREATE TABLE IF NOT EXISTS delivery_gate (
 );
 INSERT INTO delivery_gate(id) VALUES(true) ON CONFLICT DO NOTHING;
 
+CREATE TABLE IF NOT EXISTS context_notes (
+  id uuid PRIMARY KEY,
+  timestamp timestamptz NOT NULL,
+  tags jsonb NOT NULL DEFAULT '[]'::jsonb,
+  note text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS context_notes_timestamp ON context_notes (timestamp DESC, id DESC);
+
 CREATE OR REPLACE FUNCTION ingest_health(batch_id uuid, body_hash text, payload jsonb, grok_enabled boolean)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE

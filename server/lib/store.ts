@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { estimates, sample, metric, type ChangesQuery, type HistoryQuery, type Payload, timestamp } from './contracts.js';
+import {
+  estimates, sample, metric, timestamp,
+  type ChangesQuery, type DailySummaryQuery, type HealthNotesQuery,
+  type HistoryQuery, type LogHealthNoteInput, type Payload, type WellnessTrendsQuery
+} from './contracts.js';
 
 export type Query = (sql: string, values?: unknown[]) => Promise<unknown[]>;
 const event = z.object({ eventId: z.uuid(), name: z.literal('health.updated'), timestamp,
@@ -8,7 +12,49 @@ const event = z.object({ eventId: z.uuid(), name: z.literal('health.updated'), t
   cursor: z.null() });
 const delivery = z.object({ event_id: z.uuid(), target: z.string(), attempts: z.number(), lease: z.uuid(),
   url: z.string().nullable(), secret: z.string().nullable(), event });
+const contextNoteRow = z.object({
+  id: z.uuid(),
+  timestamp: z.union([z.string(), z.date()]).transform(v => v instanceof Date ? v.toISOString() : v),
+  tags: z.array(z.string()),
+  note: z.string()
+});
 export type Delivery = z.infer<typeof delivery>;
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const value = sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+  return Math.round(value * 10) / 10;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function unionSleepHours(intervals: Array<{ start: number; end: number }>): { hours: number; onsetAt: string | null; wakeAt: string | null } {
+  const valid = intervals.filter(item => item.end > item.start).sort((a, b) => a.start - b.start);
+  if (!valid.length) return { hours: 0, onsetAt: null, wakeAt: null };
+  let totalMs = 0;
+  let currentStart = valid[0]!.start;
+  let currentEnd = valid[0]!.end;
+  for (let i = 1; i < valid.length; i++) {
+    const next = valid[i]!;
+    if (next.start <= currentEnd) {
+      currentEnd = Math.max(currentEnd, next.end);
+    } else {
+      totalMs += currentEnd - currentStart;
+      currentStart = next.start;
+      currentEnd = next.end;
+    }
+  }
+  totalMs += currentEnd - currentStart;
+  return {
+    hours: Math.round((totalMs / 3_600_000) * 100) / 100,
+    onsetAt: new Date(valid[0]!.start).toISOString(),
+    wakeAt: new Date(valid.reduce((max, item) => Math.max(max, item.end), valid[0]!.end)).toISOString()
+  };
+}
 
 export class Store {
   constructor(readonly query: Query) {}
@@ -163,5 +209,260 @@ export class Store {
     await this.query("DELETE FROM events WHERE created_at < now() - interval '7 days'");
     await this.query('DELETE FROM subscriptions WHERE expires_at <= now()');
     await this.query("DELETE FROM deliveries WHERE target <> 'grok' AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = target)");
+  }
+
+  async dailySummary(input: DailySummaryQuery) {
+    let timeZone = input.timezone;
+    if (!timeZone) {
+      const tzRows = await this.query('SELECT timezone FROM batches ORDER BY received_at DESC LIMIT 1');
+      timeZone = tzRows.length ? z.object({ timezone: z.string() }).parse(tzRows[0]).timezone : 'UTC';
+    }
+    const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const toDay = (iso: string) => dayFormatter.format(new Date(iso));
+
+    const sampleRows = await this.query(
+      `SELECT data FROM samples WHERE NOT deleted AND timestamp BETWEEN $1::timestamptz AND $2::timestamptz ORDER BY timestamp, id`,
+      [input.from, input.to]
+    );
+    const allSamples = sampleRows.map(row => z.object({ data: sample }).parse(row).data);
+
+    // Single-source provenance deduplication per metric (most distinct days, alphabetical tie-break)
+    const byMetric = new Map<string, Array<z.infer<typeof sample>>>();
+    for (const item of allSamples) {
+      const list = byMetric.get(item.type) ?? [];
+      list.push(item);
+      byMetric.set(item.type, list);
+    }
+    const sourcesByMetric: Record<string, string> = {};
+    const deduped: Array<z.infer<typeof sample>> = [];
+    for (const [type, items] of byMetric.entries()) {
+      const bySource = new Map<string, Array<z.infer<typeof sample>>>();
+      for (const item of items) {
+        const src = item.metadata?.sourceBundleIdentifier ?? 'unknown';
+        const list = bySource.get(src) ?? [];
+        list.push(item);
+        bySource.set(src, list);
+      }
+      let bestSource = 'unknown';
+      let bestDays = -1;
+      for (const src of [...bySource.keys()].sort()) {
+        const days = new Set((bySource.get(src) ?? []).map(item => toDay(item.endTimestamp ?? item.timestamp))).size;
+        if (days >= bestDays) {
+          bestDays = days;
+          bestSource = src;
+        }
+      }
+      sourcesByMetric[type] = bestSource;
+      deduped.push(...(bySource.get(bestSource) ?? []));
+    }
+
+    const notes = await this.getNotes({ from: input.from, to: input.to, tags: [], limit: 200 });
+
+    type DayAccumulator = {
+      sleepIntervals: Array<{ start: number; end: number }>;
+      hr: number[];
+      restingHr: number[];
+      hrvRmssd: number[];
+      hrvSdnn: number[];
+      hrr: number[];
+      wristTemp: number[];
+      respRate: number[];
+      spo2: number[];
+      breathingDisturbances: number;
+      steps: number;
+      activeEnergy: number;
+      exerciseMinutes: number;
+      workoutCount: number;
+      workoutMinutes: number;
+      daylightMinutes: number;
+      vo2Max: number[];
+      workoutEffort: number[];
+      notes: Array<z.infer<typeof contextNoteRow>>;
+    };
+    const daysMap = new Map<string, DayAccumulator>();
+    const ensureDay = (day: string): DayAccumulator => {
+      let entry = daysMap.get(day);
+      if (!entry) {
+        entry = {
+          sleepIntervals: [], hr: [], restingHr: [], hrvRmssd: [], hrvSdnn: [], hrr: [],
+          wristTemp: [], respRate: [], spo2: [], breathingDisturbances: 0,
+          steps: 0, activeEnergy: 0, exerciseMinutes: 0, workoutCount: 0, workoutMinutes: 0,
+          daylightMinutes: 0, vo2Max: [], workoutEffort: [], notes: []
+        };
+        daysMap.set(day, entry);
+      }
+      return entry;
+    };
+
+    for (const item of deduped) {
+      const value = item.value;
+      if (value === null || value === undefined || !Number.isFinite(value)) continue;
+      const dayKey = toDay(item.type === 'Sleep Analysis' ? (item.endTimestamp ?? item.timestamp) : item.timestamp);
+      const day = ensureDay(dayKey);
+      switch (item.type) {
+        case 'Sleep Analysis':
+          if ([1, 3, 4, 5].includes(value) && item.endTimestamp) {
+            day.sleepIntervals.push({ start: Date.parse(item.timestamp), end: Date.parse(item.endTimestamp) });
+          }
+          break;
+        case 'Heart Rate': day.hr.push(value); break;
+        case 'Resting Heart Rate': day.restingHr.push(value); break;
+        case 'HRV (RMSSD)': day.hrvRmssd.push(value); break;
+        case 'Heart Rate Variability': day.hrvSdnn.push(value); break;
+        case 'Heart Rate Recovery': day.hrr.push(value); break;
+        case 'Sleeping Wrist Temperature': day.wristTemp.push(value); break;
+        case 'Respiratory Rate': day.respRate.push(value); break;
+        case 'Blood Oxygen': day.spo2.push(value <= 1 ? value * 100 : value); break;
+        case 'Breathing Disturbances': day.breathingDisturbances += value; break;
+        case 'Steps': day.steps += value; break;
+        case 'Active Energy': day.activeEnergy += value; break;
+        case 'Exercise Minutes': day.exerciseMinutes += value; break;
+        case 'Workouts':
+          day.workoutCount += 1;
+          day.workoutMinutes += value;
+          break;
+        case 'Time in Daylight': day.daylightMinutes += value; break;
+        case 'VO2 Max': day.vo2Max.push(value); break;
+        case 'Workout Effort':
+        case 'Estimated Workout Effort':
+          day.workoutEffort.push(value);
+          break;
+        default: break;
+      }
+    }
+
+    for (const note of notes) {
+      ensureDay(toDay(note.timestamp)).notes.push(note);
+    }
+
+    const days = [...daysMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, acc]) => {
+        const sleep = unionSleepHours(acc.sleepIntervals);
+        return {
+          date,
+          sleep: acc.sleepIntervals.length ? { hours: sleep.hours, onsetAt: sleep.onsetAt, wakeAt: sleep.wakeAt } : null,
+          heart: {
+            medianBpm: median(acc.hr),
+            minBpm: acc.hr.length ? round1(Math.min(...acc.hr)) : null,
+            maxBpm: acc.hr.length ? round1(Math.max(...acc.hr)) : null,
+            restingBpm: median(acc.restingHr),
+            hrvRmssdMs: median(acc.hrvRmssd),
+            hrvSdnnMs: median(acc.hrvSdnn),
+            hrr1MinBpm: median(acc.hrr)
+          },
+          vitals: {
+            wristTempC: median(acc.wristTemp),
+            respiratoryRate: median(acc.respRate),
+            bloodOxygenPct: median(acc.spo2),
+            breathingDisturbances: acc.breathingDisturbances > 0 ? round1(acc.breathingDisturbances) : null
+          },
+          activity: {
+            steps: Math.round(acc.steps),
+            activeEnergyKcal: Math.round(acc.activeEnergy),
+            exerciseMinutes: round1(acc.exerciseMinutes),
+            workoutCount: acc.workoutCount,
+            workoutMinutes: round1(acc.workoutMinutes),
+            daylightMinutes: round1(acc.daylightMinutes),
+            vo2Max: median(acc.vo2Max),
+            workoutEffort: median(acc.workoutEffort)
+          },
+          notes: acc.notes
+        };
+      });
+
+    return {
+      timezone: timeZone,
+      days,
+      sourcesByMetric,
+      note: 'Single-source provenance deduplication applied per metric to prevent double-counting overlapping HealthKit sources.'
+    };
+  }
+
+  async wellnessTrends(input: WellnessTrendsQuery) {
+    const rows = await this.query(
+      `SELECT timezone, estimates FROM batches
+       WHERE estimates IS NOT NULL
+         AND (estimates->>'calculatedAt')::timestamptz >= now() - $1 * interval '1 day'
+       ORDER BY (estimates->>'calculatedAt')::timestamptz ASC, received_at ASC`,
+      [input.days]
+    );
+    const parsed = rows.map(row => z.object({ timezone: z.string(), estimates }).parse(row));
+    const timeZone = parsed.at(-1)?.timezone ?? 'UTC';
+    let dayFormatter: Intl.DateTimeFormat;
+    try {
+      dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    } catch {
+      dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' });
+    }
+
+    const dailyMap = new Map<string, z.infer<typeof estimates>>();
+    for (const item of parsed) {
+      const day = dayFormatter.format(new Date(item.estimates.calculatedAt));
+      dailyMap.set(day, item.estimates);
+    }
+
+    const daily = [...dailyMap.entries()].map(([date, snap]) => ({
+      date,
+      algorithm: snap.algorithm,
+      calculatedAt: snap.calculatedAt,
+      state: snap.state,
+      stress: snap.stress?.value ?? null,
+      energy: snap.energy?.value ?? null,
+      readiness: snap.readiness?.score ?? null,
+      readinessStatus: snap.readiness?.status ?? null,
+      hrv7dRollingMs: snap.readiness?.hrv7dRollingMs ?? null,
+      hrvBaselineMs: snap.readiness?.hrvBaselineMs ?? null,
+      sleepRegularity: snap.sleepRegularity ?? null,
+      sleepingHeartRate: snap.sleepingHeartRate ?? null,
+      trainingLoadRatio: snap.trainingLoad?.ratio ?? null,
+      todayTrimp: snap.trainingLoad?.todayTrimp ?? null,
+      vitalsStatus: snap.vitals?.status ?? null,
+      vitalOutliers: snap.vitals?.outliers ?? [],
+      autonomicBalance: snap.autonomicBalance ?? null
+    }));
+
+    const avg = (nums: number[]) => nums.length ? round1(nums.reduce((a, b) => a + b, 0) / nums.length) : null;
+    const summary = {
+      daysWithSnapshots: daily.length,
+      avgStress: avg(daily.map(d => d.stress).filter((v): v is number => v !== null)),
+      avgEnergy: avg(daily.map(d => d.energy).filter((v): v is number => v !== null)),
+      avgReadiness: avg(daily.map(d => d.readiness).filter((v): v is number => v !== null)),
+      avgSleepRegularity: avg(daily.map(d => d.sleepRegularity).filter((v): v is number => v !== null)),
+      avgSleepingHeartRate: avg(daily.map(d => d.sleepingHeartRate).filter((v): v is number => v !== null)),
+      elevatedVitalsDays: daily.filter(d => d.vitalsStatus === 'elevated').length
+    };
+
+    return {
+      timezone: timeZone,
+      days: daily,
+      summary,
+      latest: await this.estimates()
+    };
+  }
+
+  async logNote(input: LogHealthNoteInput) {
+    const id = randomUUID();
+    const ts = input.timestamp ?? new Date().toISOString();
+    const normalizedTags = [...new Set(input.tags.map(t => t.toLowerCase()))].sort();
+    const rows = await this.query(
+      `INSERT INTO context_notes(id, timestamp, tags, note) VALUES($1, $2::timestamptz, $3::jsonb, $4)
+       RETURNING id, timestamp, tags, note`,
+      [id, ts, JSON.stringify(normalizedTags), input.note]
+    );
+    return contextNoteRow.parse(rows[0]);
+  }
+
+  async getNotes(input: HealthNotesQuery) {
+    const normalizedTags = [...new Set(input.tags.map(t => t.toLowerCase()))];
+    const rows = await this.query(
+      `SELECT id, timestamp, tags, note FROM context_notes
+       WHERE ($1::timestamptz IS NULL OR timestamp >= $1::timestamptz)
+         AND ($2::timestamptz IS NULL OR timestamp <= $2::timestamptz)
+         AND ($3::text[] IS NULL OR tags ?| $3::text[])
+       ORDER BY timestamp DESC, id DESC LIMIT $4`,
+      [input.from ?? null, input.to ?? null, normalizedTags.length ? normalizedTags : null, input.limit]
+    );
+    return rows.map(row => contextNoteRow.parse(row));
   }
 }
