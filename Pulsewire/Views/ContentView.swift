@@ -114,27 +114,16 @@ struct ContentView: View {
             }
 
             Tab("Metrics", systemImage: "heart.text.square", value: 1) {
-
                 NavigationStack {
                     Form {
-                        Section {
-                            ForEach(HealthMetric.allCases) { metric in
-                                Toggle(isOn: Binding(
-                                    get: { settings.enabledMetrics.contains(metric.rawValue) },
-                                    set: { enabled in
-                                        if enabled { settings.enabledMetrics.insert(metric.rawValue) }
-                                        else { settings.enabledMetrics.remove(metric.rawValue) }
-                                        Task {
-                                            if enabled { await health.requestAuthorization() }
-                                            else { await health.updateObservers() }
-                                        }
-                                    }
-                                )) {
-                                    Label(metric == .heartRateVariability ? "HRV (SDNN)" : metric.rawValue, systemImage: metric.sfSymbol)
+                        if sync.isSyncing {
+                            Section {
+                                HStack {
+                                    ProgressView()
+                                    Text(sync.syncProgress.isEmpty ? "Syncing…" : sync.syncProgress)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
-                        } footer: {
-                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Stress and energy use enabled sleep, heart and activity data. Turning a metric off stops its background delivery.")
                         }
                         Section {
                             Button {
@@ -143,12 +132,37 @@ struct ContentView: View {
                                 Label(health.isRequestingAuthorization ? "Requesting Access…" : "Review Health Access", systemImage: "heart.text.square")
                             }
                             .disabled(settings.enabledMetrics.isEmpty || health.isRequestingAuthorization || !health.isAvailable)
+                            if settings.enabledMetrics.count < HealthMetric.allCases.count {
+                                Button {
+                                    settings.enabledMetrics.formUnion(HealthMetric.allCases.map(\.rawValue))
+                                    Task { await health.requestAuthorization() }
+                                } label: {
+                                    Label("Enable All Metrics", systemImage: "checkmark.circle")
+                                }
+                                .disabled(health.isRequestingAuthorization || !health.isAvailable)
+                            }
                             if let error = health.authorizationError { Text(error).foregroundStyle(.secondary) }
                         } footer: {
-                            Text("Pulsewire requests read-only access for enabled metrics. Health keeps your permission choices private; empty results can mean no data or no read access. Manage existing permissions in the Health app.")
+                            Text("Toggle the metrics you want, then tap Review Health Access to grant read-only permission. Health keeps your choices private; manage existing permissions in the Health app.")
+                        }
+                        Section {
+                            ForEach(HealthMetric.allCases) { metric in
+                                Toggle(isOn: Binding(
+                                    get: { settings.enabledMetrics.contains(metric.rawValue) },
+                                    set: { enabled in
+                                        if enabled { settings.enabledMetrics.insert(metric.rawValue) }
+                                        else { settings.enabledMetrics.remove(metric.rawValue) }
+                                        Task { await health.updateObservers() }
+                                    }
+                                )) {
+                                    Label(metric == .heartRateVariability ? "HRV (SDNN)" : metric.rawValue, systemImage: metric.sfSymbol)
+                                }
+                                .disabled(health.isRequestingAuthorization)
+                            }
+                        } footer: {
+                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Turning a metric off stops its background delivery.")
                         }
                     }
-                    .disabled(sync.isSyncing || health.isRequestingAuthorization)
                     .navigationTitle("Metrics")
                 }
             }

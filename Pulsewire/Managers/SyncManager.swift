@@ -210,20 +210,28 @@ final class SyncManager {
                 func flush(includeEstimates: Bool) async throws {
                     guard !bufferedSamples.isEmpty || !bufferedDeleted.isEmpty || includeEstimates else { return }
                     guard settings.endpoint == endpoint else { throw CancellationError() }
-                    let payload = SyncPayload(
-                        deviceTimezone: TimeZone.current.identifier,
-                        syncTimestamp: ISO8601DateFormatter().string(from: Date()),
-                        samples: bufferedSamples.sorted { $0.timestamp < $1.timestamp },
-                        enabledMetrics: settings.enabledMetrics.sorted(),
-                        estimates: includeEstimates ? snapshot : nil,
-                        deletedSamples: bufferedDeleted
-                    )
+                    let samplesToSend = bufferedSamples
+                    let deletedToSend = bufferedDeleted
+                    let enabledSnapshot = settings.enabledMetrics.sorted()
+                    let timezoneId = TimeZone.current.identifier
+                    let estimatesToSend = includeEstimates ? snapshot : nil
+                    let body = try await Task.detached(priority: .utility) {
+                        let payload = SyncPayload(
+                            deviceTimezone: timezoneId,
+                            syncTimestamp: ISO8601DateFormatter().string(from: Date()),
+                            samples: samplesToSend.sorted { $0.timestamp < $1.timestamp },
+                            enabledMetrics: enabledSnapshot,
+                            estimates: estimatesToSend,
+                            deletedSamples: deletedToSend
+                        )
+                        return try JSONEncoder().encode(payload)
+                    }.value
                     let pendingMetrics = bufferedMetrics.isEmpty ? settings.enabledMetrics : bufferedMetrics
                     let pending = SyncStore.Pending(
                         id: UUID(),
                         endpoint: endpoint,
                         metrics: pendingMetrics,
-                        body: try JSONEncoder().encode(payload),
+                        body: body,
                         anchors: bufferedAnchors
                     )
                     try store.enqueue(pending)
@@ -243,8 +251,14 @@ final class SyncManager {
                         syncProgress = "Reading \(metric.rawValue)…"
                         let anchor = try workingAnchors[metric.rawValue] ?? store.anchor(for: metric.rawValue)
                         let batch = try await HealthKitManager.shared.fetch(metric, anchor: anchor)
-                        let metricSamples = SyncPayload.build(from: [metric.rawValue: batch.samples]).samples
-                        let metricDeleted = batch.deleted.map { SyncPayload.DeletedSample(id: $0.uuid, type: metric.rawValue) }
+                        let metricName = metric.rawValue
+                        let rawSamples = batch.samples
+                        let rawDeleted = batch.deleted
+                        let (metricSamples, metricDeleted) = await Task.detached(priority: .utility) {
+                            let built = SyncPayload.build(from: [metricName: rawSamples]).samples
+                            let deleted = rawDeleted.map { SyncPayload.DeletedSample(id: $0.uuid, type: metricName) }
+                            return (built, deleted)
+                        }.value
                         let anchorData = try SyncStore.archive(batch.anchor)
                         let changes = metricSamples.count + metricDeleted.count
                         workingAnchors[metric.rawValue] = batch.anchor
