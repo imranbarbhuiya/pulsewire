@@ -243,14 +243,16 @@ final class SyncManager {
                 }
 
                 for metric in HealthKitManager.shared.enabledMetrics {
+                    let existingAnchor = try store.anchor(for: metric.rawValue)
+                    let backfillStart = existingAnchor == nil ? HealthKitManager.initialBackfillStart(for: metric) : nil
                     var hasMore = true
                     while hasMore {
                         try Task.checkCancellation()
                         guard settings.endpoint == endpoint,
                               settings.enabledMetrics.contains(metric.rawValue) else { break }
                         syncProgress = "Reading \(metric.rawValue)…"
-                        let anchor = try workingAnchors[metric.rawValue] ?? store.anchor(for: metric.rawValue)
-                        let batch = try await HealthKitManager.shared.fetch(metric, anchor: anchor)
+                        let anchor = workingAnchors[metric.rawValue] ?? existingAnchor
+                        let batch = try await HealthKitManager.shared.fetch(metric, anchor: anchor, since: backfillStart)
                         let metricName = metric.rawValue
                         let rawSamples = batch.samples
                         let rawDeleted = batch.deleted

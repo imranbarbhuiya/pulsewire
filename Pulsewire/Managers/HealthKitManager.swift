@@ -156,10 +156,17 @@ final class HealthKitManager {
         let anchor: HKQueryAnchor
     }
 
-    func fetch(_ metric: HealthMetric, anchor: HKQueryAnchor?) async throws -> Batch {
+    static func initialBackfillStart(for metric: HealthMetric, now: Date = .now) -> Date {
+        let highFrequency: Set<HealthMetric> = [.activeEnergy, .steps, .heartRate, .exerciseMinutes]
+        let days = highFrequency.contains(metric) ? 30.0 : 90.0
+        return now.addingTimeInterval(-days * 86_400)
+    }
+
+    func fetch(_ metric: HealthMetric, anchor: HKQueryAnchor?, since startDate: Date? = nil) async throws -> Batch {
         let type = metric.sampleType
+        let predicate = startDate.map { HKQuery.predicateForSamples(withStart: $0, end: nil, options: .strictStartDate) }
         return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(type: type, predicate: nil, anchor: anchor, limit: 500) {
+            let query = HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: anchor, limit: 500) {
                 _, samples, deleted, newAnchor, error in
                 if let error { continuation.resume(throwing: error) }
                 else if let newAnchor {
