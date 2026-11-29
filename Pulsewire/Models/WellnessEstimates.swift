@@ -33,7 +33,14 @@ struct WellnessEstimates: Codable, Equatable, Sendable {
 }
 
 enum WellnessCalculator {
-    private struct Reading {
+    static let usedMetrics: Set<HealthMetric> = [
+        .sleepAnalysis, .heartRate, .restingHeartRate,
+        .heartRateVariability, .heartRateVariabilityRMSSD,
+        .bloodOxygen, .sleepingWristTemperature, .respiratoryRate,
+        .steps, .activeEnergy, .exerciseMinutes, .workouts
+    ]
+
+    struct Reading: Sendable {
         let metric: HealthMetric
         let date: Date
         let end: Date
@@ -49,17 +56,33 @@ enum WellnessCalculator {
         var continuity: Double { min(1, hours / max(hours, end.timeIntervalSince(start) / 3600)) }
     }
 
+    private struct BaselineKey: Hashable {
+        let metric: HealthMetric
+        let date: Date
+        let matchingTime: Bool
+    }
+
     static func calculate(_ samples: [SyncPayload.HealthSample], now: Date = .now,
                           calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessEstimates {
         let readings = samples.compactMap { sample -> Reading? in
             guard let metric = HealthMetric(rawValue: sample.type), let value = sample.value, value.isFinite,
-                  value >= 0, let date = try? Date(sample.timestamp, strategy: .iso8601), date <= now,
-                  date >= now.addingTimeInterval(-29 * 86_400) else { return nil }
+                  value >= 0, let date = try? Date(sample.timestamp, strategy: .iso8601) else { return nil }
             let end = sample.endTimestamp.flatMap { try? Date($0, strategy: .iso8601) } ?? date
-            guard end >= date, end <= now else { return nil }
-            if metric == .sleepAnalysis && end == date { return nil }
             return Reading(metric: metric, date: date, end: end, value: value,
                 source: sample.metadata?["sourceBundleIdentifier"] ?? "unknown", motion: sample.metadata?["motionContext"])
+        }
+        return calculate(readings: readings, now: now, calendar: calendar, sleepGoal: sleepGoal)
+    }
+
+    static func calculate(readings rawReadings: [Reading], now: Date = .now,
+                          calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessEstimates {
+        let earliestAllowed = now.addingTimeInterval(-29 * 86_400)
+        let readings = rawReadings.filter { item in
+            guard item.value.isFinite, item.value >= 0,
+                  item.date <= now, item.date >= earliestAllowed,
+                  item.end >= item.date, item.end <= now else { return false }
+            if item.metric == .sleepAnalysis && item.end == item.date { return false }
+            return true
         }
         let grouped = Dictionary(grouping: readings, by: \.metric).mapValues { items in
             let sources = Dictionary(grouping: items, by: \.source)
@@ -70,47 +93,125 @@ enum WellnessCalculator {
             }
             return (selected.flatMap { sources[$0] } ?? []).sorted { $0.date < $1.date }
         }
+        let maxDurations = grouped.mapValues { items in
+            items.reduce(0.0) { max($0, $1.end.timeIntervalSince($1.date)) }
+        }
         func values(_ metric: HealthMetric) -> [Reading] { grouped[metric] ?? [] }
-        func baseline(_ metric: HealthMetric, at date: Date, matchingTime: Bool = true) -> [Double] {
-            let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
-            let eligible = values(metric).filter { item in
-                guard item.date < calendar.startOfDay(for: date), date.timeIntervalSince(item.date) <= 28 * 86_400,
-                      item.value > 0 else { return false }
-                if metric == .heartRate && (item.motion == "active" || values(.workouts).contains(where: {
-                    $0.date <= item.date && $0.end.addingTimeInterval(30 * 60) >= item.date
-                })) { return false }
-                let other = calendar.component(.hour, from: item.date) * 60 + calendar.component(.minute, from: item.date)
-                let distance = abs(minute - other)
-                return !matchingTime || min(distance, 1440 - distance) <= 180
+        func lowerBound(_ items: [Reading], _ target: Date) -> Int {
+            var low = 0
+            var high = items.count
+            while low < high {
+                let mid = (low + high) / 2
+                if items[mid].date < target { low = mid + 1 }
+                else { high = mid }
             }
-            return Dictionary(grouping: eligible, by: { calendar.startOfDay(for: $0.date) }).values.map { median($0.map(\.value)) }
+            return low
+        }
+        let workouts = values(.workouts)
+        func inWorkoutRecovery(_ date: Date) -> Bool {
+            workouts.contains { $0.date <= date && $0.end.addingTimeInterval(30 * 60) >= date }
+        }
+        let heartRates = values(.heartRate)
+        let inactiveHeartRates = heartRates.filter { $0.value > 0 && $0.motion != "active" && !inWorkoutRecovery($0.date) }
+        let activeHeartRates = heartRates.filter { $0.motion == "active" }
+        var baselineCache: [BaselineKey: [Double]] = [:]
+        func baseline(_ metric: HealthMetric, at date: Date, matchingTime: Bool = true) -> [Double] {
+            let key = BaselineKey(metric: metric, date: date, matchingTime: matchingTime)
+            if let cached = baselineCache[key] { return cached }
+            let dayStart = calendar.startOfDay(for: date)
+            let windowStart = date.addingTimeInterval(-28 * 86_400)
+            let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+            let sourceItems = metric == .heartRate ? inactiveHeartRates : values(metric)
+            let startIndex = lowerBound(sourceItems, windowStart)
+            var byDay: [Date: [Double]] = [:]
+            var index = startIndex
+            while index < sourceItems.count {
+                let item = sourceItems[index]
+                index += 1
+                if item.date >= dayStart { break }
+                guard item.value > 0 else { continue }
+                if matchingTime {
+                    let other = calendar.component(.hour, from: item.date) * 60 + calendar.component(.minute, from: item.date)
+                    let distance = abs(minute - other)
+                    guard min(distance, 1440 - distance) <= 180 else { continue }
+                }
+                byDay[calendar.startOfDay(for: item.date), default: []].append(item.value)
+            }
+            let result = byDay.values.map { median($0) }
+            baselineCache[key] = result
+            return result
         }
         func load(_ metric: HealthMetric, from start: Date, to end: Date) -> Double {
-            values(metric).reduce(0) { total, item in
+            let items = values(metric)
+            guard !items.isEmpty else { return 0 }
+            let searchStart = start.addingTimeInterval(-(maxDurations[metric] ?? 0))
+            var index = lowerBound(items, searchStart)
+            var total = 0.0
+            while index < items.count {
+                let item = items[index]
+                index += 1
+                if item.date >= end { break }
                 let duration = item.end.timeIntervalSince(item.date)
-                let overlap = max(0, min(item.end, end).timeIntervalSince(max(item.date, start)))
-                if duration > 0 { return total + item.value * min(1, overlap / duration) }
-                return total + (item.date >= start && item.date < end ? item.value : 0)
+                if duration > 0 {
+                    let overlap = max(0, min(item.end, end).timeIntervalSince(max(item.date, start)))
+                    if overlap > 0 { total += item.value * min(1, overlap / duration) }
+                } else if item.date >= start {
+                    total += item.value
+                }
             }
+            return total
+        }
+        func hasActiveHeartRate(near date: Date) -> Bool {
+            guard !activeHeartRates.isEmpty else { return false }
+            let start = date.addingTimeInterval(-5 * 60)
+            let end = date.addingTimeInterval(5 * 60)
+            var index = lowerBound(activeHeartRates, start)
+            while index < activeHeartRates.count {
+                let item = activeHeartRates[index]
+                if item.date >= end { break }
+                if abs(item.date.timeIntervalSince(date)) < 5 * 60 { return true }
+                index += 1
+            }
+            return false
         }
         func isActive(at date: Date) -> Bool {
-            values(.workouts).contains { $0.date <= date && $0.end.addingTimeInterval(30 * 60) >= date }
+            inWorkoutRecovery(date)
                 || load(.steps, from: date.addingTimeInterval(-15 * 60), to: date) > 150
                 || load(.exerciseMinutes, from: date.addingTimeInterval(-15 * 60), to: date) >= 5
-                || values(.heartRate).contains { $0.motion == "active" && abs($0.date.timeIntervalSince(date)) < 5 * 60 }
+                || hasActiveHeartRate(near: date)
         }
         var baselineDays = 0
         func stress(at date: Date) -> (value: Double, date: Date, confidence: String)? {
             guard !isActive(at: date) else { return nil }
+            let recentCutoff = date.addingTimeInterval(-90 * 60)
             for metric in [HealthMetric.heartRateVariabilityRMSSD, .heartRateVariability] {
-                let recent = values(metric).filter { $0.value > 0 && $0.date <= date && date.timeIntervalSince($0.date) < 90 * 60 && !isActive(at: $0.date) }
+                let items = values(metric)
+                var recent: [Reading] = []
+                var idx = lowerBound(items, recentCutoff)
+                while idx < items.count {
+                    let item = items[idx]
+                    idx += 1
+                    if item.date > date { break }
+                    if item.value > 0 && date.timeIntervalSince(item.date) < 90 * 60 && !isActive(at: item.date) {
+                        recent.append(item)
+                    }
+                }
                 guard let latest = recent.last else { continue }
                 let reference = baseline(metric, at: latest.date)
                 baselineDays = max(baselineDays, reference.count)
                 guard reference.count >= 7 else { continue }
                 let smoothed = median(recent.suffix(3).map { log($0.value) })
                 let hrv = -deviation(smoothed, from: reference.map(log), floor: 0.15)
-                let nearby = values(.heartRate).filter { abs($0.date.timeIntervalSince(latest.date)) <= 10 * 60 && $0.date <= date && $0.value > 0 && $0.motion != "active" && !isActive(at: $0.date) }
+                let hrStart = latest.date.addingTimeInterval(-10 * 60)
+                let hrEnd = min(date, latest.date.addingTimeInterval(10 * 60))
+                var nearby: [Reading] = []
+                var hrIdx = lowerBound(inactiveHeartRates, hrStart)
+                while hrIdx < inactiveHeartRates.count {
+                    let item = inactiveHeartRates[hrIdx]
+                    hrIdx += 1
+                    if item.date > hrEnd { break }
+                    if !isActive(at: item.date) { nearby.append(item) }
+                }
                 let hrReference = baseline(.heartRate, at: latest.date)
                 let corroborated = !nearby.isEmpty && hrReference.count >= 7
                 let activation = corroborated ? 0.7 * hrv + 0.3 * deviation(median(nearby.map(\.value)), from: hrReference, floor: 5) : hrv
@@ -193,7 +294,9 @@ enum WellnessCalculator {
                 let accumulatedLoad = awakeHours * 2 + activityDrain + stressDrain
                 let remaining = morningReserve > 0 ? morningReserve * exp(-accumulatedLoad / morningReserve) : 0
                 let value = clamp(remaining + min(10, naps * 8) + min(5, restRecharge))
-                let freshSignal = [.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD].flatMap { values($0) }.filter { [.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD].contains($0.metric) && $0.value > 0 && now.timeIntervalSince($0.date) < 90 * 60 }.map(\.date).max()
+                let freshSignal = [HealthMetric.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD]
+                    .compactMap { values($0).last(where: { $0.value > 0 && now.timeIntervalSince($0.date) < 90 * 60 })?.date }
+                    .max()
                 if let freshSignal {
                     let coverage = awakeHours > 0 ? Double(covered) / max(1, awakeHours * 4) : 1
                     let confidence = context.isEmpty && recoverySignals >= 2 && sleepDays >= 14 && coverage >= 0.5 ? "high" : recoverySignals > 0 && coverage >= 0.25 ? "medium" : "low"
@@ -203,6 +306,7 @@ enum WellnessCalculator {
                 if Double(covered) / max(1, awakeHours * 4) < 0.25 { context.append("Sparse daytime HRV; energy uses sleep, elapsed wake time and available activity.") }
             }
         }
+        baselineDays = min(29, baselineDays)
         let state = active ? "active" : stressScore != nil || energyScore != nil ? "ready" : baselineDays < 7 ? "calibrating" : "unavailable"
         if energyScore == nil { context.append("Energy needs a recent main sleep, seven prior sleep days and a recent heart signal.") }
         if stressScore == nil && !active { context.append("Stress needs recent HRV and seven prior days at a similar time.") }

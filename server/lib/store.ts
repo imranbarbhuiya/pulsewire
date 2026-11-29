@@ -142,14 +142,20 @@ export class Store {
     const terminal = status === 410 || status === 413;
     const success = status >= 200 && status < 300;
     const seconds = Math.min(3600, 15 * 2 ** (item.attempts - 1));
-    await this.query(`UPDATE deliveries SET completed = $4, last_status = $5,
+    const updated = await this.query(`UPDATE deliveries SET completed = $4, last_status = $5,
       attempts = CASE WHEN $6 THEN 8 ELSE attempts END,
       next_attempt = now() + $7 * interval '1 second', lease = NULL
-      WHERE event_id = $1 AND target = $2 AND lease = $3`,
+      WHERE event_id = $1 AND target = $2 AND lease = $3 RETURNING event_id`,
       [item.event_id, item.target, item.lease, success, status, terminal, seconds]);
-    if (success && item.target === 'grok') {
-      await this.query(`UPDATE deliveries SET completed = true WHERE target = 'grok' AND NOT completed
-        AND event_id IN (SELECT id FROM events WHERE sequence <= (SELECT sequence FROM events WHERE id = $1))`, [item.event_id]);
+    if (!updated.length) return;
+    if (item.target === 'grok') {
+      if (success) {
+        await this.query(`UPDATE deliveries SET completed = true WHERE target = 'grok' AND NOT completed
+          AND event_id IN (SELECT id FROM events WHERE sequence <= (SELECT sequence FROM events WHERE id = $1))`, [item.event_id]);
+      } else {
+        await this.query(`UPDATE delivery_gate SET next_grok_at = LEAST(next_grok_at, now() + $1 * interval '1 second') WHERE id`,
+          [terminal ? 0 : seconds]);
+      }
     }
   }
 

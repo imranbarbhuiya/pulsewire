@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS batches (
 );
 
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS estimates jsonb;
+CREATE INDEX IF NOT EXISTS batches_received ON batches (received_at DESC);
+CREATE INDEX IF NOT EXISTS batches_estimates_received ON batches (received_at DESC) WHERE estimates IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS samples (
   type text NOT NULL,

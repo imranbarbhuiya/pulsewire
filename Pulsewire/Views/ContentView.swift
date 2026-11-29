@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @State private var settings = AppSettings.shared
@@ -45,6 +46,15 @@ struct ContentView: View {
                                     Text(date, format: .dateTime.month().day().hour().minute())
                                 }
                             }
+                            if let bgDate = settings.lastBackgroundSyncDate {
+                                LabeledContent("Last Auto-Sync") {
+                                    Text(bgDate, format: .dateTime.month().day().hour().minute())
+                                }
+                            }
+                            if UIApplication.shared.backgroundRefreshStatus != .available {
+                                Label("Background App Refresh is off in iOS Settings.", systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(.secondary)
+                            }
                             Button {
                                 Task {
                                     do { try await sync.syncNow(); feedback += 1 }
@@ -78,7 +88,7 @@ struct ContentView: View {
                                 LabeledContent("Destination", value: host)
                             }
                         } footer: {
-                            Text("Background sync runs when iOS delivers Health updates. Failed uploads retry on the next sync or when you reopen the app.")
+                            Text("Auto-sync runs via HealthKit background delivery and iOS Background App Refresh. If your iPhone is locked when new Watch data arrives, Pulsewire retries automatically once unlocked or during the next background refresh.")
                         }
                     }
                     .navigationTitle("Pulsewire")

@@ -80,4 +80,28 @@ struct SyncManagerTests {
         try await manager.deliverPending(reopened)
         #expect(WebhookProtocol.state.withLock { $0.requests.count } == 2)
     }
+
+    @Test(arguments: [400, 409, 413])
+    func permanentPayloadRejectionDiscardsPendingWithoutAdvancingAnchors(status: Int) async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let store = try SyncStore(file: file)
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        let anchor = HKQueryAnchor(fromValue: 9)
+        try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Steps"], body: Data("{}".utf8),
+            anchors: ["Steps": SyncStore.archive(anchor)]))
+        WebhookProtocol.state.withLock { $0 = .init(statuses: [status]) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebhookProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: file, token: { "synthetic-token" })
+        await #expect(throws: (any Error).self) { try await manager.deliverPending(store) }
+        #expect(store.pending == nil)
+        #expect(try store.anchor(for: "Steps") == nil)
+        let reopened = try SyncStore(file: file)
+        #expect(reopened.pending == nil)
+        #expect(try reopened.anchor(for: "Steps") == nil)
+    }
 }

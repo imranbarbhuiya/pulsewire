@@ -105,7 +105,7 @@ export async function dispatch(store: Store, config: Config, send: typeof fetch 
       const headers: Record<string, string> = bearer ? { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }
         : secret ? signingHeaders(item.event_id, body, secret) : {};
       if (item.target !== 'grok') headers['X-MCP-Subscription-Id'] = item.target;
-      const response = await send(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(5000) });
+      const response = await send(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(15_000) });
       status = response.status;
       await response.body?.cancel();
     } catch { status = 0; }

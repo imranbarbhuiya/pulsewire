@@ -13,9 +13,8 @@ export function createApp(store: Store, config: Config, defer: (task: Promise<un
       const url = new URL(request.url);
       const origin = request.headers.get('origin');
       if (url.origin !== new URL(config.PUBLIC_URL).origin || (origin && origin !== url.origin)) {
-        return Response.json({ error: 'Origin rejected' }, { status: 403, headers: { 'cache-control': 'no-store' } });
-      }
-      if (url.pathname === '/api/health') {
+        response = Response.json({ error: 'Origin rejected' }, { status: 403 });
+      } else if (url.pathname === '/api/health') {
         if (!matchesSecret(request.headers.get('x-pulsewire-token'), config.INGEST_TOKEN)) {
           response = Response.json({ error: 'Unauthorized' }, { status: 401 });
         } else if (request.method !== 'POST') response = new Response(null, { status: 405, headers: { allow: 'POST' } });

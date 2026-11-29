@@ -44,6 +44,22 @@ final class AppSettings {
             UserDefaults.standard.set(lastSyncStatus, forKey: "lastSyncStatus")
         }
     }
+
+    var lastBackgroundSyncDate: Date? {
+        didSet {
+            if let date = lastBackgroundSyncDate {
+                UserDefaults.standard.set(date, forKey: "lastBackgroundSyncDate")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "lastBackgroundSyncDate")
+            }
+        }
+    }
+
+    var pendingBackgroundSync: Bool {
+        didSet {
+            UserDefaults.standard.set(pendingBackgroundSync, forKey: "pendingBackgroundSync")
+        }
+    }
     
     var authToken: String? { get throws { try KeychainHelper.shared.retrieve(key: "authToken") } }
 
@@ -65,5 +81,7 @@ final class AppSettings {
         self.enabledMetrics = Set(UserDefaults.standard.array(forKey: "enabledMetrics") as? [String] ?? [])
         self.lastSyncDate = UserDefaults.standard.object(forKey: "lastSyncDate") as? Date
         self.lastSyncStatus = UserDefaults.standard.string(forKey: "lastSyncStatus") ?? "Not synced yet"
+        self.lastBackgroundSyncDate = UserDefaults.standard.object(forKey: "lastBackgroundSyncDate") as? Date
+        self.pendingBackgroundSync = UserDefaults.standard.bool(forKey: "pendingBackgroundSync")
     }
 }

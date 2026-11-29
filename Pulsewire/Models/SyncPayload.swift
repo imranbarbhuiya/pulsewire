@@ -92,7 +92,7 @@ struct SyncPayload: Codable, Sendable {
         )
     }
 
-    private static func preferredUnit(for quantityType: HKQuantityType) -> HKUnit {
+    static func preferredUnit(for quantityType: HKQuantityType) -> HKUnit {
         switch quantityType {
         case HKQuantityType(.heartRate), HKQuantityType(.restingHeartRate), HKQuantityType(.walkingHeartRateAverage):
             return HKUnit.count().unitDivided(by: .minute())

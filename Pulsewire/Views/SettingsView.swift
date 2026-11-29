@@ -72,9 +72,15 @@ struct SettingsView: View {
                 Button("Save Connection", systemImage: "checkmark") {
                     do {
                         let value = webhook.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if token.isEmpty { try KeychainHelper.shared.delete(key: "authToken") }
-                        else { try KeychainHelper.shared.store(key: "authToken", value: token) }
+                        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmedToken.isEmpty { try KeychainHelper.shared.delete(key: "authToken") }
+                        else { try KeychainHelper.shared.store(key: "authToken", value: trimmedToken) }
+                        token = trimmedToken
                         settings.webhookURL = value
+                        if settings.isConfigured {
+                            BackgroundSyncScheduler.scheduleRefresh()
+                            Task { await HealthKitManager.shared.updateObservers() }
+                        }
                         message = settings.isConfigured ? "Connection saved." : "Enter a valid HTTPS URL with a hostname."
                     } catch { message = error.localizedDescription }
                 }

@@ -244,6 +244,47 @@ test('expired lease can be recovered and stale workers cannot acknowledge it', a
   await store.finish(first, 503);
   const row = await db.query<{ lease: string }>('SELECT lease FROM deliveries');
   assert.equal(row.rows[0]?.lease, second.lease);
+  await store.finish(first, 200);
+  const stillOpen = await db.query<{ completed: boolean; lease: string }>('SELECT completed, lease FROM deliveries');
+  assert.equal(stillOpen.rows[0]?.completed, false);
+  assert.equal(stillOpen.rows[0]?.lease, second.lease);
+});
+
+test('failed Grok webhook respects backoff instead of locking the full rate-limit interval', async () => {
+  await ingest();
+  const first = (await store.claim(900))[0];
+  assert.ok(first);
+  await store.finish(first, 503);
+  const gate = await db.query<{ remaining: number }>('SELECT EXTRACT(EPOCH FROM (next_grok_at - now()))::double precision AS remaining FROM delivery_gate');
+  assert.ok((gate.rows[0]?.remaining ?? 900) <= 20);
+});
+
+test('multi-metric batch with estimates persists atomically and triggers one Grok notification', async () => {
+  const now = new Date();
+  const measuredAt = new Date(now.getTime() - 60_000).toISOString();
+  const snapshot = {
+    algorithm: 'pulsewire-wellness-v2' as const, calculatedAt: now.toISOString(),
+    stress: { value: 42, measuredAt, validUntil: new Date(now.getTime() + 60_000).toISOString(), confidence: 'high' as const },
+    energy: { value: 78, measuredAt, validUntil: new Date(now.getTime() + 60_000).toISOString(), confidence: 'high' as const },
+    state: 'ready' as const, baselineDays: 29, context: [], inputMetrics: ['Steps', 'Heart Rate'] as const
+  };
+  const combined = payload.parse({
+    version: 1, deviceTimezone: 'UTC', syncTimestamp: now.toISOString(),
+    enabledMetrics: ['Steps', 'Heart Rate'],
+    estimates: snapshot,
+    samples: [
+      { id: randomUUID(), type: 'Steps', timestamp: measuredAt, value: 400, unit: 'count' },
+      { id: randomUUID(), type: 'Heart Rate', timestamp: measuredAt, value: 64, unit: 'count/min' }
+    ],
+    deletedSamples: []
+  });
+  await ingest(combined);
+  assert.equal((await store.latest([])).length, 2);
+  assert.equal((await store.estimates())?.stress?.value, 42);
+  const claimed = await store.claim(900);
+  assert.equal(claimed.length, 1);
+  assert.deepEqual([...claimed[0]!.event.data.metrics].sort(), ['Heart Rate', 'Steps']);
+  assert.equal(claimed[0]!.event.data.estimatesUpdated, true);
 });
 
 test('delivery failure is bounded and terminal callback codes are not retried', async () => {

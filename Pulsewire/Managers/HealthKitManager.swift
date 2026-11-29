@@ -42,7 +42,7 @@ final class HealthKitManager {
                 Task { @MainActor in
                     defer { finish() }
                     guard error == nil else { return }
-                    try? await SyncManager.shared.syncNow()
+                    await SyncManager.shared.handleObserverDelivery()
                 }
             }
             observers[metric] = query
@@ -54,38 +54,100 @@ final class HealthKitManager {
         guard isAvailable else { return }
         startObservers()
         authorizationError = nil
+        let enabled = Set(enabledMetrics)
         for metric in HealthMetric.allCases {
             let type = metric.sampleType
             do {
-                if enabledMetrics.contains(metric) {
+                if enabled.contains(metric) {
                     try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
                 } else {
                     if let query = observers.removeValue(forKey: metric) {
                         store.stop(query)
-                        try await store.disableBackgroundDelivery(for: type)
                     }
+                    try await store.disableBackgroundDelivery(for: type)
                 }
             } catch {
                 authorizationError = "Background delivery: \(error.localizedDescription)"
             }
         }
+        BackgroundSyncScheduler.scheduleRefresh()
     }
 
-    func estimateSamples(now: Date = .now) async throws -> [SyncPayload.HealthSample] {
+    func estimateReadings(now: Date = .now) async throws -> [WellnessCalculator.Reading] {
         guard isAvailable else { throw SyncError.unavailable }
         let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-29 * 86_400), end: now, options: .strictStartDate)
-        var samples: [String: [HKSample]] = [:]
-        for metric in enabledMetrics {
-            samples[metric.rawValue] = try await withCheckedThrowingContinuation { continuation in
+        let recentActivityCutoff = now.addingTimeInterval(-48 * 3600)
+        let activityMetrics: Set<HealthMetric> = [.activeEnergy, .exerciseMinutes, .steps]
+        let metricsToQuery = enabledMetrics.filter { WellnessCalculator.usedMetrics.contains($0) }
+        var allReadings: [WellnessCalculator.Reading] = []
+        for metric in metricsToQuery {
+            try Task.checkCancellation()
+            let aggregateOld = activityMetrics.contains(metric)
+            let metricReadings = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[WellnessCalculator.Reading], Error>) in
                 let query = HKSampleQuery(sampleType: metric.sampleType, predicate: predicate, limit: HKObjectQueryNoLimit,
                     sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, result, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume(returning: result ?? []) }
+                    if let error {
+                        continuation.resume(throwing: error)
+                        return
+                    }
+                    let converted: [WellnessCalculator.Reading] = autoreleasepool {
+                        Self.convertToReadings(result ?? [], metric: metric, aggregateBefore: aggregateOld ? recentActivityCutoff : nil)
+                    }
+                    continuation.resume(returning: converted)
                 }
                 store.execute(query)
             }
+            allReadings.append(contentsOf: metricReadings)
         }
-        return SyncPayload.build(from: samples).samples
+        return allReadings
+    }
+
+    private nonisolated static func convertToReadings(_ samples: [HKSample], metric: HealthMetric,
+                                                      aggregateBefore cutoff: Date?) -> [WellnessCalculator.Reading] {
+        struct DayBucket: Hashable {
+            let source: String
+            let day: Date
+        }
+        let calendar = Calendar.current
+        var dailyTotals: [DayBucket: Double] = [:]
+        var readings: [WellnessCalculator.Reading] = []
+        readings.reserveCapacity(cutoff == nil ? samples.count : min(samples.count, 512))
+        for sample in samples {
+            let value: Double
+            var motion: String?
+            if let quantitySample = sample as? HKQuantitySample {
+                let unit = SyncPayload.preferredUnit(for: quantitySample.quantityType)
+                value = quantitySample.quantity.doubleValue(for: unit)
+                if let context = sample.metadata?[HKMetadataKeyHeartRateMotionContext] as? NSNumber {
+                    motion = context.intValue == 1 ? "sedentary" : context.intValue == 2 ? "active" : "unknown"
+                }
+            } else if let categorySample = sample as? HKCategorySample {
+                value = Double(categorySample.value)
+            } else if let workout = sample as? HKWorkout {
+                value = workout.duration / 60.0
+            } else {
+                continue
+            }
+            guard value.isFinite, value >= 0 else { continue }
+            let source = sample.sourceRevision.source.bundleIdentifier
+            if let cutoff, sample.endDate < cutoff {
+                let day = calendar.startOfDay(for: sample.startDate)
+                dailyTotals[DayBucket(source: source, day: day), default: 0] += value
+            } else {
+                readings.append(.init(metric: metric, date: sample.startDate, end: sample.endDate,
+                    value: value, source: source, motion: motion))
+            }
+        }
+        for (bucket, total) in dailyTotals {
+            readings.append(.init(metric: metric, date: bucket.day, end: bucket.day,
+                value: total, source: bucket.source, motion: nil))
+        }
+        return readings
+    }
+
+    static func isProtectedDataInaccessible(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == HKErrorDomain && nsError.code == HKError.Code.errorDatabaseInaccessible.rawValue
     }
 
     struct Batch {

@@ -8,7 +8,7 @@ struct SyncHealthIntent: AppIntent {
     static let openAppWhenRun: Bool = false
     
     func perform() async throws -> some IntentResult {
-        try await SyncManager.shared.syncNow()
+        try await SyncManager.shared.syncNow(trigger: .shortcut)
         return .result()
     }
 }

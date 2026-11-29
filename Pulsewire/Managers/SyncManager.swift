@@ -1,5 +1,26 @@
 import Foundation
+import HealthKit
 import Observation
+import UIKit
+
+enum SyncTrigger: Sendable {
+    case manual
+    case foreground
+    case healthObserver
+    case protectedDataAvailable
+    case backgroundRefresh
+    case backgroundProcessing
+    case shortcut
+
+    var isBackground: Bool {
+        switch self {
+        case .healthObserver, .protectedDataAvailable, .backgroundRefresh, .backgroundProcessing:
+            true
+        case .manual, .foreground, .shortcut:
+            false
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -9,9 +30,11 @@ final class SyncManager {
     var syncProgress = ""
     var estimates: WellnessEstimates?
     private var syncRequested = false
+    private var fetchStarted = false
     private var activeSync: Task<Void, Error>?
     private let session: URLSession
     private let storeFile: URL
+    private let estimatesFile: URL
     private let token: @MainActor () throws -> String?
 
     init(session: URLSession = .shared, storeFile: URL = URL.applicationSupportDirectory.appending(path: "Sync/state.json"),
@@ -19,109 +42,250 @@ final class SyncManager {
         self.token = token
         self.session = session
         self.storeFile = storeFile
+        self.estimatesFile = storeFile.deletingLastPathComponent().appending(path: "estimates.json")
+        if let data = try? Data(contentsOf: estimatesFile),
+           let cached = try? JSONDecoder().decode(WellnessEstimates.self, from: data) {
+            self.estimates = cached
+        }
     }
 
-    func syncNow() async throws {
+    func handleObserverDelivery() async {
+        let settings = AppSettings.shared
+        guard settings.canSync, !settings.enabledMetrics.isEmpty else { return }
+        do {
+            try await syncNow(trigger: .healthObserver)
+        } catch {
+            BackgroundSyncScheduler.scheduleProcessing(earliest: 5 * 60)
+            BackgroundSyncScheduler.scheduleRefresh()
+        }
+    }
+
+    func syncNow(trigger: SyncTrigger = .manual) async throws {
         if let activeSync {
-            syncRequested = true
+            if fetchStarted {
+                syncRequested = true
+            }
             return try await activeSync.value
         }
-        let task = Task {
+
+        var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+        let task = Task { [weak self] in
+            guard let self else { return }
+            if trigger == .healthObserver {
+                // Coalesce bursts of HKObserverQuery callbacks on background wake into one sync pass.
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             repeat {
-                syncRequested = false
-                try await performSync()
-            } while syncRequested
+                self.syncRequested = false
+                self.fetchStarted = false
+                try await self.performSync(trigger: trigger)
+            } while self.syncRequested
+        }
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "PulsewireSync") {
+            task.cancel()
+            if backgroundTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTaskID)
+                backgroundTaskID = .invalid
+            }
         }
         activeSync = task
-        defer { activeSync = nil }
+        defer {
+            activeSync = nil
+            fetchStarted = false
+            if backgroundTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            }
+        }
         try await task.value
     }
 
-    private func performSync() async throws {
+    private func performSync(trigger: SyncTrigger) async throws {
         isSyncing = true
         defer { isSyncing = false; syncProgress = "" }
         let settings = AppSettings.shared
         do {
             guard settings.canSync else { throw SyncError.notConfigured }
             guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
+
+            let endpoint = settings.endpoint
+            var store: SyncStore?
+            var count = 0
+
+            // Deliver any already-queued batch FIRST; SyncStore and Keychain are accessible after first unlock,
+            // so pending uploads succeed even while the iPhone screen is locked.
+            if let endpoint {
+                let opened = try SyncStore(file: storeFile)
+                try opened.prepare(for: endpoint)
+                if let pending = opened.pending,
+                   pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
+                    try opened.discardPending()
+                }
+                if let pending = opened.pending {
+                    let payload = try JSONDecoder().decode(SyncPayload.self, from: pending.body)
+                    count = payload.samples.count + payload.deletedSamples.count
+                    syncProgress = "Sending queued data…"
+                    try await deliverPending(opened)
+                }
+                store = opened
+            }
+
+            guard HealthKitManager.shared.isAvailable else { throw SyncError.unavailable }
+            fetchStarted = true
+
             syncProgress = "Estimating stress and energy…"
-            let samples = try await HealthKitManager.shared.estimateSamples()
+            let readings = try await HealthKitManager.shared.estimateReadings()
             let sleepGoal = settings.sleepGoal
             let snapshot = await Task.detached(priority: .utility) {
-                WellnessCalculator.calculate(samples, sleepGoal: sleepGoal)
+                WellnessCalculator.calculate(readings: readings, sleepGoal: sleepGoal)
             }.value
             estimates = snapshot
+            saveEstimates(snapshot)
+
+            if let endpoint, let store {
+                var bufferedSamples: [SyncPayload.HealthSample] = []
+                var bufferedDeleted: [SyncPayload.DeletedSample] = []
+                var bufferedMetrics: Set<String> = []
+                var bufferedAnchors: [String: Data] = [:]
+                var workingAnchors: [String: HKQueryAnchor] = [:]
+
+                func flush(includeEstimates: Bool) async throws {
+                    guard !bufferedSamples.isEmpty || !bufferedDeleted.isEmpty || includeEstimates else { return }
+                    guard settings.endpoint == endpoint else { throw CancellationError() }
+                    let payload = SyncPayload(
+                        deviceTimezone: TimeZone.current.identifier,
+                        syncTimestamp: ISO8601DateFormatter().string(from: Date()),
+                        samples: bufferedSamples.sorted { $0.timestamp < $1.timestamp },
+                        enabledMetrics: settings.enabledMetrics.sorted(),
+                        estimates: includeEstimates ? snapshot : nil,
+                        deletedSamples: bufferedDeleted
+                    )
+                    let pendingMetrics = bufferedMetrics.isEmpty ? settings.enabledMetrics : bufferedMetrics
+                    let pending = SyncStore.Pending(
+                        id: UUID(),
+                        endpoint: endpoint,
+                        metrics: pendingMetrics,
+                        body: try JSONEncoder().encode(payload),
+                        anchors: bufferedAnchors
+                    )
+                    try store.enqueue(pending)
+                    try await deliverPending(store)
+                    bufferedSamples.removeAll(keepingCapacity: true)
+                    bufferedDeleted.removeAll(keepingCapacity: true)
+                    bufferedMetrics.removeAll(keepingCapacity: true)
+                    bufferedAnchors.removeAll(keepingCapacity: true)
+                }
+
+                for metric in HealthKitManager.shared.enabledMetrics {
+                    var hasMore = true
+                    while hasMore {
+                        try Task.checkCancellation()
+                        guard settings.endpoint == endpoint,
+                              settings.enabledMetrics.contains(metric.rawValue) else { break }
+                        syncProgress = "Reading \(metric.rawValue)…"
+                        let anchor = try workingAnchors[metric.rawValue] ?? store.anchor(for: metric.rawValue)
+                        let batch = try await HealthKitManager.shared.fetch(metric, anchor: anchor)
+                        let metricSamples = SyncPayload.build(from: [metric.rawValue: batch.samples]).samples
+                        let metricDeleted = batch.deleted.map { SyncPayload.DeletedSample(id: $0.uuid, type: metric.rawValue) }
+                        let anchorData = try SyncStore.archive(batch.anchor)
+                        let changes = metricSamples.count + metricDeleted.count
+                        workingAnchors[metric.rawValue] = batch.anchor
+
+                        if changes == 0 {
+                            bufferedMetrics.insert(metric.rawValue)
+                            bufferedAnchors[metric.rawValue] = anchorData
+                            hasMore = false
+                            continue
+                        }
+
+                        if (!bufferedSamples.isEmpty || !bufferedDeleted.isEmpty) &&
+                           (bufferedSamples.count + metricSamples.count > 500 ||
+                            bufferedDeleted.count + metricDeleted.count > 500) {
+                            syncProgress = "Sending batch…"
+                            try await flush(includeEstimates: false)
+                        }
+
+                        bufferedSamples.append(contentsOf: metricSamples)
+                        bufferedDeleted.append(contentsOf: metricDeleted)
+                        bufferedMetrics.insert(metric.rawValue)
+                        bufferedAnchors[metric.rawValue] = anchorData
+                        count += changes
+                        hasMore = changes >= 500
+
+                        if hasMore {
+                            syncProgress = "Sending \(metric.rawValue)…"
+                            try await flush(includeEstimates: false)
+                        }
+                    }
+                }
+
+                syncProgress = "Finalizing sync…"
+                try await flush(includeEstimates: true)
+            }
+
             var slackError: (any Error)?
             if settings.slackEnabled {
                 syncProgress = "Updating Slack…"
                 do { try await SlackSyncManager.shared.update(snapshot) }
                 catch { slackError = error }
             }
-            guard let endpoint = settings.endpoint else {
+
+            let now = Date()
+            settings.lastSyncDate = now
+            if trigger.isBackground {
+                settings.lastBackgroundSyncDate = now
+            }
+            settings.pendingBackgroundSync = false
+            BackgroundSyncScheduler.scheduleRefresh()
+
+            if endpoint == nil {
                 if let slackError { throw slackError }
-                settings.lastSyncDate = Date()
                 settings.lastSyncStatus = SlackSyncManager.shared.statusMessage
                 return
             }
-            let store = try SyncStore(file: storeFile)
-            try store.prepare(for: endpoint)
-            if let pending = store.pending,
-               pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
-                try store.discardPending()
-            }
-            var count = 0
-            if let pending = store.pending {
-                let payload = try JSONDecoder().decode(SyncPayload.self, from: pending.body)
-                count = payload.samples.count + payload.deletedSamples.count
-            }
-            syncProgress = "Sending queued data…"
-            try await deliverPending(store)
-            guard HealthKitManager.shared.isAvailable else { throw SyncError.unavailable }
-            for metric in HealthKitManager.shared.enabledMetrics {
-                var hasMore = true
-                while hasMore {
-                    try Task.checkCancellation()
-                    guard settings.endpoint == endpoint,
-                          settings.enabledMetrics.contains(metric.rawValue) else { break }
-                    syncProgress = "Reading \(metric.rawValue)…"
-                    let batch = try await HealthKitManager.shared.fetch(metric, anchor: store.anchor(for: metric.rawValue))
-                    let changes = batch.samples.count + batch.deleted.count
-                    var payload = SyncPayload.build(from: [metric.rawValue: batch.samples])
-                    payload.enabledMetrics = settings.enabledMetrics.sorted()
-                    payload.deletedSamples = batch.deleted.map { .init(id: $0.uuid, type: metric.rawValue) }
-                    let pending = SyncStore.Pending(id: UUID(), endpoint: endpoint, metrics: [metric.rawValue],
-                        body: try JSONEncoder().encode(payload),
-                        anchors: [metric.rawValue: try SyncStore.archive(batch.anchor)])
-                    try store.enqueue(pending)
-                    if changes == 0 { try store.acknowledge() }
-                    else {
-                        syncProgress = "Sending \(metric.rawValue)…"
-                        try await deliverPending(store)
-                    }
-                    count += changes
-                    hasMore = changes >= 500
-                }
-            }
-            guard settings.endpoint == endpoint else { throw CancellationError() }
-            let heartbeat = SyncPayload(deviceTimezone: TimeZone.current.identifier,
-                syncTimestamp: ISO8601DateFormatter().string(from: Date()), samples: [],
-                enabledMetrics: settings.enabledMetrics.sorted(), estimates: snapshot)
-            try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: settings.enabledMetrics,
-                body: try JSONEncoder().encode(heartbeat), anchors: [:]))
-            try await deliverPending(store)
-            settings.lastSyncDate = Date()
+
             settings.lastSyncStatus = count == 0 ? "Up to date. No new readable data." : "Sent \(count) changes."
             if let slackError { throw slackError }
         } catch {
-            settings.lastSyncStatus = error.localizedDescription
+            let locked = HealthKitManager.isProtectedDataInaccessible(error)
+            if locked || trigger.isBackground {
+                settings.pendingBackgroundSync = true
+                BackgroundSyncScheduler.scheduleProcessing(earliest: 5 * 60)
+                BackgroundSyncScheduler.scheduleRefresh()
+            }
+            if trigger.isBackground && (locked || error is CancellationError) {
+                if settings.lastSyncDate == nil {
+                    settings.lastSyncStatus = "Waiting for iPhone unlock to finish background sync."
+                }
+            } else {
+                settings.lastSyncStatus = error.localizedDescription
+            }
             throw error
         }
     }
 
     func deliverPending(_ store: SyncStore) async throws {
         guard let pending = store.pending else { return }
-        try await upload(body: pending.body, to: pending.endpoint, id: pending.id)
-        try store.acknowledge()
+        do {
+            try await upload(body: pending.body, to: pending.endpoint, id: pending.id)
+            try store.acknowledge()
+        } catch let error as SyncError {
+            if case .server(let code) = error, [400, 409, 413].contains(code) {
+                try? store.discardPending()
+            }
+            throw error
+        }
+    }
+
+    private func saveEstimates(_ snapshot: WellnessEstimates) {
+        let directory = estimatesFile.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var resource = URLResourceValues()
+        resource.isExcludedFromBackup = true
+        var excludedDirectory = directory
+        try? excludedDirectory.setResourceValues(resource)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            try? data.write(to: estimatesFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     private func upload(body: Data, to endpoint: URL, id: UUID) async throws {

@@ -197,4 +197,16 @@ struct WellnessEstimatesTests {
         #expect(tiredEnergy < longEnergy)
     }
 
+    @Test func baselineDaysNeverExceedsServerContractMaximum() {
+        var samples: [SyncPayload.HealthSample] = []
+        for day in 1...29 {
+            let start = now.addingTimeInterval(-Double(day) * 86_400 + 60)
+            samples.append(sample(.sleepAnalysis, 3, date: start, duration: 7 * 3600))
+        }
+        // Two main sleeps ending on the current day plus 29 prior calendar days.
+        samples.append(sample(.sleepAnalysis, 3, date: now.addingTimeInterval(-16 * 3600), duration: 6 * 3600))
+        samples.append(sample(.sleepAnalysis, 3, date: now.addingTimeInterval(-5 * 3600), duration: 4 * 3600))
+        let result = calculate(samples)
+        #expect(result.baselineDays <= 29)
+    }
 }

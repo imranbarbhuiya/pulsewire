@@ -20,7 +20,7 @@ export const estimates = z.object({
   algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2']), calculatedAt: timestamp,
   stress: estimateScore.nullish(), energy: estimateScore.nullish(),
   state: z.enum(['ready', 'active', 'calibrating', 'unavailable']),
-  baselineDays: z.number().int().min(0).max(29),
+  baselineDays: z.number().int().min(0).max(30),
   context: z.array(z.string().max(256)).max(10), inputMetrics: z.array(metric).max(metrics.length)
 }).superRefine((value, ctx) => {
   for (const score of [value.stress, value.energy]) {
