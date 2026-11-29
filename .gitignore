@@ -16,6 +16,8 @@ xcuserdata/
 # Hosted receiver local credentials and dependencies
 node_modules/
 .vercel/
+.wrangler/
+.dev.vars
 .env
 .env.*
 !.env.example

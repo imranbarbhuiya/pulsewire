@@ -3,7 +3,6 @@ import { z } from 'zod';
 import type { Store } from './store.js';
 
 export const configSchema = z.object({
-  DATABASE_URL: z.string().min(1),
   INGEST_TOKEN: z.string().min(32), MCP_TOKEN: z.string().min(32), CRON_SECRET: z.string().min(32),
   PUBLIC_URL: z.url().refine(value => new URL(value).protocol === 'https:'),
   GROK_WEBHOOK_URL: z.preprocess(value => value === '' ? undefined : value,

@@ -1,21 +1,46 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { after, before, beforeEach, test } from 'node:test';
-import { PGlite } from '@electric-sql/pglite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { after, beforeEach, test } from 'node:test';
 import { createApp } from '../lib/app.js';
 import { metrics, payload } from '../lib/contracts.js';
 import { callbackURL, configSchema, dispatch, encryptSecret, signingHeaders, verifyCallback } from '../lib/delivery.js';
-import { Store } from '../lib/store.js';
+import { Store, type SqlDriver } from '../lib/store.js';
 
-const db = new PGlite();
-const store = new Store(async (sql, values) => (await db.query(sql, values)).rows);
-const config = configSchema.parse({ DATABASE_URL: 'synthetic-test', PUBLIC_URL: 'https://pulsewire.example.invalid',
-  INGEST_TOKEN: 'synthetic-ingest-token-never-use-0000', MCP_TOKEN: 'synthetic-mcp-token-never-use-000000',
+const db = new DatabaseSync(':memory:');
+const driver: SqlDriver = {
+  exec(sql, ...params) {
+    const stmt = db.prepare(sql);
+    if (/^\s*(SELECT|WITH|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
+      return stmt.all(...(params as SQLInputValue[])) as Record<string, unknown>[];
+    }
+    stmt.run(...(params as SQLInputValue[]));
+    return [];
+  },
+  transaction(fn) {
+    db.exec('BEGIN');
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+};
+const store = new Store(driver);
+const config = configSchema.parse({
+  PUBLIC_URL: 'https://pulsewire.example.invalid',
+  INGEST_TOKEN: 'synthetic-ingest-token-never-use-0000',
+  MCP_TOKEN: 'synthetic-mcp-token-never-use-000000',
   CRON_SECRET: 'synthetic-cron-token-never-use-00000',
   GROK_WEBHOOK_URL: 'https://grok.example.invalid/webhook',
   GROK_WEBHOOK_SECRET: `whsec_${Buffer.alloc(32, 7).toString('base64')}`,
-  MCP_EVENTS_ENABLED: 'true', EVENT_CALLBACK_ORIGINS: 'https://callback.example.invalid', EVENT_SECRET_KEY: 'ab'.repeat(32) });
+  MCP_EVENTS_ENABLED: 'true',
+  EVENT_CALLBACK_ORIGINS: 'https://callback.example.invalid',
+  EVENT_SECRET_KEY: 'ab'.repeat(32)
+});
 const date = '2026-01-01T12:00:00Z';
 function body(type = 'Steps', id = randomUUID()) {
   return payload.parse({ version: 1, deviceTimezone: 'UTC', syncTimestamp: date,
@@ -52,15 +77,14 @@ async function rpcBody(response: Response) {
     ? text.split('\n').find(line => line.startsWith('data:'))!.slice(5) : text);
 }
 
-before(async () => { await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8')); });
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
-  await db.exec('TRUNCATE batches, samples, events, subscriptions, deliveries, context_notes RESTART IDENTITY CASCADE; UPDATE delivery_gate SET next_grok_at = now()');
+  db.exec('DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; UPDATE delivery_gate SET next_grok_at_ms = 0;');
 });
-after(async () => { await Promise.all(tasks); await db.close(); });
+after(async () => { await Promise.all(tasks); db.close(); });
 
-test('migration is repeatable, stores every metric and reports configured metrics', async () => {
-  await db.query(await readFile(new URL('../schema.sql', import.meta.url), 'utf8'));
+test('schema initialization is repeatable, stores every metric and reports configured metrics', async () => {
+  store.init();
   for (const type of metrics) await ingest(body(type), randomUUID(), false);
   assert.equal((await store.latest([])).length, metrics.length);
   assert.equal((await store.status()).sampleCount, metrics.length);
@@ -96,8 +120,8 @@ test('deletions remove stored data and tombstones block delayed resurrection', a
   await ingest(payload.parse({ ...input, samples: [], deletedSamples: [{ id: item.id, type: item.type }] }));
   await ingest(input);
   assert.deepEqual(await store.latest([]), []);
-  const records = await db.query<{ data: unknown }>('SELECT data FROM samples');
-  assert.equal(records.rows[0]?.data, null);
+  const records = driver.exec('SELECT data FROM samples');
+  assert.equal(records[0]?.['data'], null);
 });
 
 test('history pagination handles equal timestamps without missing types or IDs', async () => {
@@ -125,7 +149,7 @@ test('incremental reads include late measurements and deletions after event clea
   late.samples[0]!.timestamp = '2025-01-01T00:00:00Z';
   await ingest(late);
   await ingest({ ...original, samples: [], deletedSamples: [{ id: item.id, type: item.type }] });
-  await db.exec("UPDATE events SET created_at = now() - interval '8 days'");
+  driver.exec('UPDATE events SET created_at_ms = ?', Date.now() - 8 * 86_400_000);
   await store.cleanup();
   const second = await store.changes({ metrics: [], limit: 1, cursor: first.cursor });
   assert.equal(second.samples[0]?.timestamp, '2025-01-01T00:00:00Z');
@@ -190,7 +214,7 @@ test('leased notifications prevent overlapping claims, retry with stable IDs and
   assert.ok(item);
   assert.equal((await store.claim(60)).length, 0);
   await store.finish(item, 503);
-  await db.exec("UPDATE deliveries SET next_attempt = now(); UPDATE delivery_gate SET next_grok_at = now()");
+  db.exec('UPDATE deliveries SET next_attempt_ms = 0; UPDATE delivery_gate SET next_grok_at_ms = 0');
   let count = 0;
   await dispatch(store, config, async (url, options) => {
     assert.equal(url, config.GROK_WEBHOOK_URL);
@@ -214,7 +238,10 @@ test('Grok notifications coalesce a backlog and enforce the configured interval'
   assert.equal((await store.status()).pendingDeliveries, 0);
   await ingest(body('HRV (RMSSD)'));
   assert.equal((await store.claim()).length, 0);
-  await db.exec('UPDATE delivery_gate SET next_grok_at = now()');
+  // Alarm wakeup respects the 15-minute cooldown gate
+  const wakeup = store.nextWakeupMs(true);
+  assert.ok(wakeup !== null && wakeup > Date.now() + 60_000);
+  driver.exec('UPDATE delivery_gate SET next_grok_at_ms = 0');
   assert.equal((await store.claim()).length, 1);
 });
 
@@ -237,26 +264,29 @@ test('expired lease can be recovered and stale workers cannot acknowledge it', a
   await ingest();
   const first = (await store.claim())[0];
   assert.ok(first);
-  await db.exec('UPDATE deliveries SET next_attempt = now(); UPDATE delivery_gate SET next_grok_at = now()');
+  db.exec('UPDATE deliveries SET next_attempt_ms = 0; UPDATE delivery_gate SET next_grok_at_ms = 0');
   const second = (await store.claim())[0];
   assert.ok(second);
   assert.notEqual(second.lease, first.lease);
   await store.finish(first, 503);
-  const row = await db.query<{ lease: string }>('SELECT lease FROM deliveries');
-  assert.equal(row.rows[0]?.lease, second.lease);
+  const row = driver.exec('SELECT lease FROM deliveries')[0];
+  assert.equal(row?.['lease'], second.lease);
   await store.finish(first, 200);
-  const stillOpen = await db.query<{ completed: boolean; lease: string }>('SELECT completed, lease FROM deliveries');
-  assert.equal(stillOpen.rows[0]?.completed, false);
-  assert.equal(stillOpen.rows[0]?.lease, second.lease);
+  const stillOpen = driver.exec('SELECT completed, lease FROM deliveries')[0];
+  assert.equal(stillOpen?.['completed'], 0);
+  assert.equal(stillOpen?.['lease'], second.lease);
 });
 
-test('failed Grok webhook respects backoff instead of locking the full rate-limit interval', async () => {
+test('failed Grok webhook respects backoff instead of locking the full rate-limit interval and schedules alarm', async () => {
   await ingest();
   const first = (await store.claim(900))[0];
   assert.ok(first);
   await store.finish(first, 503);
-  const gate = await db.query<{ remaining: number }>('SELECT EXTRACT(EPOCH FROM (next_grok_at - now()))::double precision AS remaining FROM delivery_gate');
-  assert.ok((gate.rows[0]?.remaining ?? 900) <= 20);
+  const gate = driver.exec('SELECT next_grok_at_ms FROM delivery_gate WHERE id = 1')[0];
+  const remainingSec = (Number(gate?.['next_grok_at_ms']) - Date.now()) / 1000;
+  assert.ok(remainingSec <= 20);
+  const wakeup = store.nextWakeupMs(true);
+  assert.ok(wakeup !== null && wakeup - Date.now() <= 20_000);
 });
 
 test('multi-metric batch with estimates persists atomically and triggers one Grok notification', async () => {
@@ -332,7 +362,7 @@ test('subscriptions filter metrics, persist encrypted secrets and stop after uns
   await ingest(body(), randomUUID(), false);
   assert.deepEqual(await store.claim(), []);
   await store.subscribe(url, encrypted, [], 60_000);
-  await db.exec("UPDATE subscriptions SET expires_at = now() - interval '1 second'");
+  driver.exec('UPDATE subscriptions SET expires_at_ms = ?', Date.now() - 1000);
   await ingest(body(), randomUUID(), false);
   assert.deepEqual(await store.claim(), []);
 });
@@ -386,11 +416,12 @@ test('MCP Events can be disabled without losing tools', async () => {
 test('cleanup removes old event metadata and expired subscription credentials but retains samples', async () => {
   await ingest();
   await store.subscribe('https://callback.example.invalid/hook', 'encrypted-synthetic', [], 60_000);
-  await db.exec("UPDATE events SET created_at = now() - interval '8 days'; UPDATE subscriptions SET expires_at = now() - interval '1 second'");
+  driver.exec('UPDATE events SET created_at_ms = ?', Date.now() - 8 * 86_400_000);
+  driver.exec('UPDATE subscriptions SET expires_at_ms = ?', Date.now() - 1000);
   await store.cleanup();
   assert.equal((await store.latest([])).length, 1);
   assert.equal((await store.status()).pendingDeliveries, 0);
-  assert.equal((await db.query('SELECT * FROM subscriptions')).rows.length, 0);
+  assert.equal(driver.exec('SELECT * FROM subscriptions').length, 0);
 });
 
 test('phone estimates persist unchanged, wake Grok and appear even with an unchanged changes cursor', async () => {
@@ -445,7 +476,6 @@ test('estimate validation rejects invented ranges, activity stress and invalid t
   assert.equal((await store.status()).sampleCount, 0);
 });
 
-
 test('receiver accepts both old queued estimates and the proportional-drain algorithm', async () => {
   const calculatedAt = new Date().toISOString();
   const snapshot = { algorithm: 'pulsewire-wellness-v2', calculatedAt, state: 'ready', baselineDays: 14,
@@ -497,11 +527,9 @@ test('get_daily_summary deduplicates overlapping sources, unions sleep stages an
   const input = payload.parse({
     version: 1, deviceTimezone: 'UTC', syncTimestamp: day2,
     samples: [
-      // Watch has 2 days of Steps; iPhone has 1 overlapping day -> Watch wins, no double counting
       { id: randomUUID(), type: 'Steps', timestamp: day1, value: 4000, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },
       { id: randomUUID(), type: 'Steps', timestamp: day2, value: 6500, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },
       { id: randomUUID(), type: 'Steps', timestamp: day2, value: 6200, unit: 'count', metadata: { sourceBundleIdentifier: 'com.apple.iphone' } },
-      // Overlapping sleep segments: 23:00-05:00 + 03:00-07:00 => 8h union, not 10h
       { id: randomUUID(), type: 'Sleep Analysis', timestamp: '2026-01-10T23:00:00Z', endTimestamp: '2026-01-11T05:00:00Z', value: 3, metadata: { stage: 'core', sourceBundleIdentifier: 'com.apple.watch' } },
       { id: randomUUID(), type: 'Sleep Analysis', timestamp: '2026-01-11T03:00:00Z', endTimestamp: '2026-01-11T07:00:00Z', value: 5, metadata: { stage: 'rem', sourceBundleIdentifier: 'com.apple.watch' } },
       { id: randomUUID(), type: 'Heart Rate Recovery', timestamp: '2026-01-11T10:00:00Z', value: 34, unit: 'count/min', metadata: { sourceBundleIdentifier: 'com.apple.watch' } },

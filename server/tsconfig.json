@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "types": ["node"],
+    "types": ["node", "@cloudflare/workers-types"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
