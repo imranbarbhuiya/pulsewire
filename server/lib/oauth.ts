@@ -101,18 +101,13 @@ function authorizePage(params: {
 </html>`;
 }
 
-function htmlResponse(html: string, redirectUri: string, status = 200) {
-  let redirectOrigin = '';
-  try {
-    redirectOrigin = ` ${new URL(redirectUri).origin}`;
-  } catch {
-    redirectOrigin = '';
-  }
+function htmlResponse(html: string, status = 200) {
   return new Response(html, {
     status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${redirectOrigin}; frame-ancestors 'none'`,
+      // Omit form-action so Chrome allows multi-hop OAuth redirects (e.g. www.cursor.com -> cursor.com -> app scheme).
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
       'x-frame-options': 'DENY'
     }
   });
@@ -209,7 +204,7 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
       if (responseType !== 'code' || method !== 'S256' || codeChallenge.length < 32 || codeChallenge.length > 128) {
         return Response.json({ error: 'invalid_request', error_description: 'PKCE S256 authorization code flow required' }, { status: 400 });
       }
-      return htmlResponse(authorizePage({ clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource }), redirectUri);
+      return htmlResponse(authorizePage({ clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource }));
     }
 
     if (request.method === 'POST') {
@@ -236,7 +231,7 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
         return htmlResponse(authorizePage({
           clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource,
           error: 'Invalid MCP_TOKEN. Check your Pulsewire server secret and try again.'
-        }), redirectUri, 401);
+        }), 401);
       }
       const code = randomBytes(32).toString('base64url');
       store.createOAuthCode(sha256Hex(code), clientId, redirectUri, codeChallenge, resource || null);
