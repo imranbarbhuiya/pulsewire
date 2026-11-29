@@ -74,7 +74,7 @@ export class PulsewireHub extends DurableObject<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.well-known/') || url.pathname.startsWith('/oauth/')) {
       const stub = env.PULSEWIRE_HUB.getByName('personal');
       return stub.fetch(request);
     }

@@ -79,7 +79,7 @@ async function rpcBody(response: Response) {
 
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
-  db.exec('DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; UPDATE delivery_gate SET next_grok_at_ms = 0;');
+  db.exec('DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0;');
 });
 after(async () => { await Promise.all(tasks); db.close(); });
 
@@ -601,4 +601,140 @@ test('get_wellness_trends aggregates daily estimate snapshots and averages', asy
   assert.equal(trends.summary.avgEnergy, 70);
   assert.equal(trends.summary.avgReadiness, 75);
   assert.equal(trends.summary.elevatedVitalsDays, 1);
+});
+
+test('MCP OAuth 2.1 discovery, DCR, PKCE authorization code, MCP bearer auth and refresh rotation', async () => {
+  const handle = app();
+
+  // 1. 401 on /api/mcp advertises protected resource metadata
+  const unauth = await handle(new Request(`${config.PUBLIC_URL}/api/mcp`, { method: 'POST' }));
+  assert.equal(unauth.status, 401);
+  assert.match(unauth.headers.get('www-authenticate') ?? '', /resource_metadata="https:\/\/pulsewire\.example\.invalid\/\.well-known\/oauth-protected-resource"/);
+
+  // 2. Protected resource & authorization server metadata
+  const prm = await (await handle(new Request(`${config.PUBLIC_URL}/.well-known/oauth-protected-resource`))).json() as { resource: string; authorization_servers: string[] };
+  assert.equal(prm.resource, `${config.PUBLIC_URL}/api/mcp`);
+  assert.deepEqual(prm.authorization_servers, [config.PUBLIC_URL]);
+  const asm = await (await handle(new Request(`${config.PUBLIC_URL}/.well-known/oauth-authorization-server`))).json() as { authorization_endpoint: string; token_endpoint: string; registration_endpoint: string };
+  assert.equal(asm.authorization_endpoint, `${config.PUBLIC_URL}/oauth/authorize`);
+  assert.equal(asm.token_endpoint, `${config.PUBLIC_URL}/oauth/token`);
+  assert.equal(asm.registration_endpoint, `${config.PUBLIC_URL}/oauth/register`);
+
+  // 3. Dynamic Client Registration
+  const regRes = await handle(new Request(`${config.PUBLIC_URL}/oauth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Grokbot', redirect_uris: ['https://grokbot.example.invalid/oauth/callback'] })
+  }));
+  assert.equal(regRes.status, 201);
+  const client = await regRes.json() as { client_id: string };
+  assert.ok(client.client_id.startsWith('pw_'));
+
+  // 4. GET /oauth/authorize renders approval form
+  const verifier = 'synthetic-pkce-verifier-value-with-enough-entropy-123456';
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const authUrl = new URL(`${config.PUBLIC_URL}/oauth/authorize`);
+  authUrl.searchParams.set('client_id', client.client_id);
+  authUrl.searchParams.set('redirect_uri', 'https://grokbot.example.invalid/oauth/callback');
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('state', 'xyz-state');
+  const formRes = await handle(new Request(authUrl));
+  assert.equal(formRes.status, 200);
+  assert.match(await formRes.text(), /Connect to Pulsewire/);
+
+  // 5. POST /oauth/authorize rejects wrong token and approves valid MCP_TOKEN
+  const formBody = (tok: string) => new URLSearchParams({
+    client_id: client.client_id,
+    redirect_uri: 'https://grokbot.example.invalid/oauth/callback',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 'xyz-state',
+    scope: 'mcp',
+    resource: `${config.PUBLIC_URL}/api/mcp`,
+    token: tok
+  }).toString();
+
+  const badAuth = await handle(new Request(`${config.PUBLIC_URL}/oauth/authorize`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody('wrong-token')
+  }));
+  assert.equal(badAuth.status, 401);
+
+  const okAuth = await handle(new Request(`${config.PUBLIC_URL}/oauth/authorize`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody(config.MCP_TOKEN)
+  }));
+  assert.equal(okAuth.status, 302);
+  const redirect = new URL(okAuth.headers.get('location')!);
+  assert.equal(redirect.searchParams.get('state'), 'xyz-state');
+  const code = redirect.searchParams.get('code')!;
+  assert.ok(code);
+
+  // 6. Exchange code with valid PKCE verifier
+  const tokenRes = await handle(new Request(`${config.PUBLIC_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: client.client_id,
+      redirect_uri: 'https://grokbot.example.invalid/oauth/callback',
+      code_verifier: verifier
+    }).toString()
+  }));
+  assert.equal(tokenRes.status, 200);
+  const tokens = await tokenRes.json() as { access_token: string; refresh_token: string };
+  assert.ok(tokens.access_token.startsWith('pwat_'));
+  assert.ok(tokens.refresh_token.startsWith('pwrt_'));
+
+  // 7. Reusing code fails
+  const replayRes = await handle(new Request(`${config.PUBLIC_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: client.client_id,
+      redirect_uri: 'https://grokbot.example.invalid/oauth/callback',
+      code_verifier: verifier
+    }).toString()
+  }));
+  assert.equal(replayRes.status, 400);
+
+  // 8. Access token authenticates /api/mcp
+  const mcpReq = new Request(`${config.PUBLIC_URL}/api/mcp`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      authorization: `Bearer ${tokens.access_token}`
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+  });
+  const mcpResult = await rpcBody(await handle(mcpReq));
+  assert.equal(mcpResult.result.tools.length, 8);
+
+  // 9. Refresh token rotates tokens and invalidates old refresh token
+  const refreshRes = await handle(new Request(`${config.PUBLIC_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: tokens.refresh_token,
+      client_id: client.client_id
+    }).toString()
+  }));
+  assert.equal(refreshRes.status, 200);
+  const rotated = await refreshRes.json() as { access_token: string; refresh_token: string };
+  assert.notEqual(rotated.access_token, tokens.access_token);
+  const oldRefreshReplay = await handle(new Request(`${config.PUBLIC_URL}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: tokens.refresh_token,
+      client_id: client.client_id
+    }).toString()
+  }));
+  assert.equal(oldRefreshReplay.status, 400);
 });

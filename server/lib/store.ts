@@ -105,7 +105,30 @@ const SCHEMA_STATEMENTS = [
     note TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS context_notes_timestamp ON context_notes (timestamp_ms DESC, id DESC)`
+  `CREATE INDEX IF NOT EXISTS context_notes_timestamp ON context_notes (timestamp_ms DESC, id DESC)`,
+  `CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id TEXT PRIMARY KEY,
+    client_name TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    resource TEXT,
+    expires_at_ms INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS oauth_tokens (
+    access_hash TEXT PRIMARY KEY,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    client_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    access_expires_at_ms INTEGER NOT NULL,
+    refresh_expires_at_ms INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+  )`
 ];
 
 function median(values: number[]): number | null {
@@ -569,6 +592,109 @@ export class Store {
       this.sql.exec('DELETE FROM events WHERE created_at_ms < ?', cutoffMs);
       this.sql.exec('DELETE FROM subscriptions WHERE expires_at_ms <= ?', nowMs);
       this.sql.exec("DELETE FROM deliveries WHERE target <> 'grok' AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = target)");
+      this.sql.exec('DELETE FROM oauth_codes WHERE expires_at_ms <= ?', nowMs);
+      this.sql.exec('DELETE FROM oauth_tokens WHERE refresh_expires_at_ms <= ?', nowMs);
+    });
+  }
+
+  registerOAuthClient(clientName: string, redirectUris: string[]) {
+    const clientId = `pw_${randomUUID().replaceAll('-', '')}`;
+    this.sql.exec(
+      'INSERT INTO oauth_clients(client_id, client_name, redirect_uris, created_at_ms) VALUES (?, ?, ?, ?)',
+      clientId,
+      clientName,
+      JSON.stringify(redirectUris),
+      Date.now()
+    );
+    return { clientId, clientName, redirectUris };
+  }
+
+  getOAuthClient(clientId: string) {
+    const row = this.sql.exec('SELECT client_id, client_name, redirect_uris FROM oauth_clients WHERE client_id = ?', clientId)[0];
+    if (!row) return null;
+    return {
+      clientId: String(row['client_id']),
+      clientName: String(row['client_name']),
+      redirectUris: z.array(z.string()).parse(JSON.parse(String(row['redirect_uris'])))
+    };
+  }
+
+  createOAuthCode(codeHash: string, clientId: string, redirectUri: string, codeChallenge: string, resource: string | null) {
+    const expiresAtMs = Date.now() + 5 * 60_000;
+    this.sql.exec(
+      'INSERT INTO oauth_codes(code_hash, client_id, redirect_uri, code_challenge, resource, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      codeHash,
+      clientId,
+      redirectUri,
+      codeChallenge,
+      resource,
+      expiresAtMs
+    );
+  }
+
+  consumeOAuthCode(codeHash: string) {
+    return this.sql.transaction(() => {
+      const row = this.sql.exec(
+        'DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, redirect_uri, code_challenge, resource, expires_at_ms',
+        codeHash
+      )[0];
+      if (!row) return null;
+      const expiresAtMs = Number(row['expires_at_ms']);
+      if (expiresAtMs <= Date.now()) return null;
+      return {
+        clientId: String(row['client_id']),
+        redirectUri: String(row['redirect_uri']),
+        codeChallenge: String(row['code_challenge']),
+        resource: row['resource'] ? String(row['resource']) : null
+      };
+    });
+  }
+
+  storeOAuthTokens(accessHash: string, refreshHash: string, clientId: string, scope: string, accessTtlMs: number, refreshTtlMs: number) {
+    const nowMs = Date.now();
+    this.sql.exec(
+      `INSERT INTO oauth_tokens(access_hash, refresh_hash, client_id, scope, access_expires_at_ms, refresh_expires_at_ms, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      accessHash,
+      refreshHash,
+      clientId,
+      scope,
+      nowMs + accessTtlMs,
+      nowMs + refreshTtlMs,
+      nowMs
+    );
+  }
+
+  verifyOAuthAccessToken(accessHash: string): boolean {
+    const row = this.sql.exec(
+      'SELECT access_expires_at_ms FROM oauth_tokens WHERE access_hash = ?',
+      accessHash
+    )[0];
+    return Boolean(row && Number(row['access_expires_at_ms']) > Date.now());
+  }
+
+  rotateOAuthRefreshToken(oldRefreshHash: string, clientId: string, newAccessHash: string, newRefreshHash: string, accessTtlMs: number, refreshTtlMs: number): { scope: string } | null {
+    return this.sql.transaction(() => {
+      const row = this.sql.exec(
+        'DELETE FROM oauth_tokens WHERE refresh_hash = ? AND client_id = ? RETURNING scope, refresh_expires_at_ms',
+        oldRefreshHash,
+        clientId
+      )[0];
+      if (!row || Number(row['refresh_expires_at_ms']) <= Date.now()) return null;
+      const scope = String(row['scope']);
+      const nowMs = Date.now();
+      this.sql.exec(
+        `INSERT INTO oauth_tokens(access_hash, refresh_hash, client_id, scope, access_expires_at_ms, refresh_expires_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        newAccessHash,
+        newRefreshHash,
+        clientId,
+        scope,
+        nowMs + accessTtlMs,
+        nowMs + refreshTtlMs,
+        nowMs
+      );
+      return { scope };
     });
   }
 
