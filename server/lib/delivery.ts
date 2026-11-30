@@ -62,7 +62,7 @@ function decryptSecret(secret: string, key: string) {
 export async function verifyCallback(url: string, secret: string, id: string, send: typeof fetch) {
   const challenge = randomBytes(32).toString('hex');
   const body = JSON.stringify({ type: 'verification', challenge });
-  const response = await send(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+  const response = await send(url, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
     headers: { ...signingHeaders(`msg_verification_${randomUUID()}`, body, secret), 'X-MCP-Subscription-Id': id }, body });
   if (!response.ok) throw new Error('Callback verification failed');
   const text = await limitedText(response, 4096);
@@ -92,22 +92,31 @@ export async function dispatch(store: Store, config: Config, send: typeof fetch 
   const items = await store.claim(config.GROK_MIN_INTERVAL_SECONDS, config.MCP_EVENTS_ENABLED === 'true');
   for (const item of items) {
     let status = 0;
+    let host = '';
+    let failure = '';
+    const started = Date.now();
     try {
       const url = item.target === 'grok' ? config.GROK_WEBHOOK_URL : item.url;
       const secret = item.target === 'grok' ? config.GROK_WEBHOOK_SECRET
         : item.secret && config.EVENT_SECRET_KEY ? decryptSecret(item.secret, config.EVENT_SECRET_KEY) : undefined;
       const bearer = item.target === 'grok' ? config.GROK_WEBHOOK_TOKEN : undefined;
       if (!url || !(secret || bearer)) throw new Error('Delivery is not configured');
+      host = URL.canParse(url) ? new URL(url).host : 'invalid-url';
       if (item.target !== 'grok') callbackURL(url, config.EVENT_CALLBACK_ORIGINS.split(',').map(value => value.trim()));
       else if (new URL(url).protocol !== 'https:') throw new Error('Grok webhook must use HTTPS');
       const body = JSON.stringify(item.event);
       const headers: Record<string, string> = bearer ? { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }
         : secret ? signingHeaders(item.event_id, body, secret) : {};
       if (item.target !== 'grok') headers['X-MCP-Subscription-Id'] = item.target;
-      const response = await send(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(15_000) });
+      const response = await send(url, { method: 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(15_000) });
       status = response.status;
       await response.body?.cancel();
-    } catch { status = 0; }
+    } catch (error) {
+      failure = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    }
+    const log = { target: item.target === 'grok' ? 'grok' : 'subscription', host, attempt: item.attempts, ms: Date.now() - started, status };
+    if (status >= 200 && status < 300) console.log('delivery ok', log);
+    else console.warn('delivery failed', failure ? { ...log, error: failure } : log);
     await store.finish(item, status);
   }
   return items.length;

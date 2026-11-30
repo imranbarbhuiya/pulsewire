@@ -218,7 +218,7 @@ test('leased notifications prevent overlapping claims, retry with stable IDs and
   let count = 0;
   await dispatch(store, config, async (url, options) => {
     assert.equal(url, config.GROK_WEBHOOK_URL);
-    assert.equal(options?.redirect, 'error');
+    assert.equal(options?.redirect, 'manual');
     const headers = new Headers(options?.headers);
     assert.equal(headers.get('webhook-id'), item.event_id);
     const signed = `${headers.get('webhook-id')}.${headers.get('webhook-timestamp')}.${options?.body}`;
@@ -330,7 +330,7 @@ test('callback verification validates challenge and origin and signs the exact b
   assert.throws(() => callbackURL('https://evil.example.invalid/hook', [config.EVENT_CALLBACK_ORIGINS]));
   assert.throws(() => callbackURL('https://user:pass@callback.example.invalid/hook', [config.EVENT_CALLBACK_ORIGINS]));
   await verifyCallback('https://callback.example.invalid/hook', config.GROK_WEBHOOK_SECRET!, 'synthetic-sub', async (_url, options) => {
-    assert.equal(options?.redirect, 'error');
+    assert.equal(options?.redirect, 'manual');
     const body = JSON.parse(String(options?.body));
     assert.equal(body.type, 'verification');
     return Response.json({ challenge: body.challenge });
