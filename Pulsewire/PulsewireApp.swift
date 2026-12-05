@@ -18,14 +18,16 @@ enum BackgroundSyncScheduler {
         guard !registered else { return }
         registered = true
 
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTaskID, using: nil) { task in
+        // The launch handlers inherit @MainActor isolation, so they must run on the main queue;
+        // a nil queue runs them on a background queue and trips Swift 6's executor check.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTaskID, using: .main) { task in
             nonisolated(unsafe) let bgTask = task
             Task { @MainActor in
                 await handle(bgTask, trigger: .backgroundRefresh)
             }
         }
 
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: processingTaskID, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: processingTaskID, using: .main) { task in
             nonisolated(unsafe) let bgTask = task
             Task { @MainActor in
                 await handle(bgTask, trigger: .backgroundProcessing)
