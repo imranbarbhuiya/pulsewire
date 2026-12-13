@@ -947,14 +947,19 @@ export class Store {
     }));
 
     const avg = (nums: number[]) => nums.length ? round1(nums.reduce((a, b) => a + b, 0) / nums.length) : null;
+    // Preserve history across upgrades, but never average different scoring models.
+    const algorithm = daily.at(-1)?.algorithm ?? null;
+    const comparable = daily.filter(day => day.algorithm === algorithm);
     const summary = {
       daysWithSnapshots: daily.length,
-      avgStress: avg(daily.map(d => d.stress).filter((v): v is number => v !== null)),
-      avgEnergy: avg(daily.map(d => d.energy).filter((v): v is number => v !== null)),
-      avgReadiness: avg(daily.map(d => d.readiness).filter((v): v is number => v !== null)),
-      avgSleepRegularity: avg(daily.map(d => d.sleepRegularity).filter((v): v is number => v !== null)),
-      avgSleepingHeartRate: avg(daily.map(d => d.sleepingHeartRate).filter((v): v is number => v !== null)),
-      elevatedVitalsDays: daily.filter(d => d.vitalsStatus === 'elevated').length
+      algorithm,
+      daysInAverages: comparable.length,
+      avgStress: avg(comparable.map(d => d.stress).filter((v): v is number => v !== null)),
+      avgEnergy: avg(comparable.map(d => d.energy).filter((v): v is number => v !== null)),
+      avgReadiness: avg(comparable.map(d => d.readiness).filter((v): v is number => v !== null)),
+      avgSleepRegularity: avg(comparable.map(d => d.sleepRegularity).filter((v): v is number => v !== null)),
+      avgSleepingHeartRate: avg(comparable.map(d => d.sleepingHeartRate).filter((v): v is number => v !== null)),
+      elevatedVitalsDays: comparable.filter(d => d.vitalsStatus === 'elevated').length
     };
 
     return {

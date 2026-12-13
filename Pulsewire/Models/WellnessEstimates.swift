@@ -72,6 +72,11 @@ enum WellnessCalculator {
     static let baselineWindowDays = 60
     static let lookbackDays = 61
 
+    static let coreMetrics: Set<String> = Set([
+        HealthMetric.sleepAnalysis, .heartRate, .restingHeartRate, .heartRateVariability,
+        .heartRateVariabilityRMSSD, .steps, .activeEnergy, .exerciseMinutes, .workouts
+    ].map(\.rawValue))
+
     static let usedMetrics: Set<HealthMetric> = [
         .sleepAnalysis, .heartRate, .restingHeartRate,
         .heartRateVariability, .heartRateVariabilityRMSSD,
@@ -97,14 +102,50 @@ enum WellnessCalculator {
         var midpoint: Date { start.addingTimeInterval(end.timeIntervalSince(start) / 2) }
     }
 
-    private struct BaselineKey: Hashable {
-        let metric: HealthMetric
-        let date: Date
-        let matchingTime: Bool
+    // Reuse local day and clock components across all the waking-day comparisons.
+    // Each prior day contributes one median, regardless of sampling frequency.
+    private struct Reference {
+        struct Point {
+            let minute: Int
+            let value: Double
+        }
+
+        let byDay: [Date: [Point]]
+        let calendar: Calendar
+
+        init(_ samples: [Reading], calendar: Calendar) {
+            self.calendar = calendar
+            byDay = Dictionary(grouping: samples, by: { calendar.startOfDay(for: $0.date) }).mapValues { day in
+                day.map {
+                    let clock = calendar.dateComponents([.hour, .minute], from: $0.date)
+                    return Point(minute: (clock.hour ?? 0) * 60 + (clock.minute ?? 0), value: $0.value)
+                }
+            }
+        }
+
+        func medians(before date: Date, matchingTime: Bool) -> [Double] {
+            let today = calendar.startOfDay(for: date)
+            guard let start = calendar.date(byAdding: .day, value: -baselineWindowDays, to: today) else { return [] }
+            let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+            return byDay.compactMap { day, points in
+                guard day >= start, day < today else { return nil }
+                let samples = points.compactMap { point -> Double? in
+                    let difference = abs(minute - point.minute)
+                    guard !matchingTime || min(difference, 1440 - difference) <= 180 else { return nil }
+                    return point.value
+                }
+                return samples.isEmpty ? nil : median(samples)
+            }
+        }
     }
 
     static func calculate(_ samples: [SyncPayload.HealthSample], now: Date = .now,
                           calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessEstimates {
+        report(samples, now: now, calendar: calendar, sleepGoal: sleepGoal).snapshot
+    }
+
+    static func report(_ samples: [SyncPayload.HealthSample], now: Date = .now,
+                       calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessReport {
         let readings = samples.compactMap { sample -> Reading? in
             guard let metric = HealthMetric(rawValue: sample.type), let value = sample.value, value.isFinite,
                   value >= 0, let date = try? Date(sample.timestamp, strategy: .iso8601) else { return nil }
@@ -112,27 +153,56 @@ enum WellnessCalculator {
             return Reading(metric: metric, date: date, end: end, value: value,
                 source: sample.metadata?["sourceBundleIdentifier"] ?? "unknown", motion: sample.metadata?["motionContext"])
         }
-        return calculate(readings: readings, now: now, calendar: calendar, sleepGoal: sleepGoal)
+        return report(readings: readings, now: now, calendar: calendar, sleepGoal: sleepGoal)
     }
 
     static func calculate(readings rawReadings: [Reading], now: Date = .now,
                           calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessEstimates {
+        report(readings: rawReadings, now: now, calendar: calendar, sleepGoal: sleepGoal).snapshot
+    }
+
+    static func report(readings rawReadings: [Reading], now: Date = .now,
+                       calendar: Calendar = .current, sleepGoal: Double = 8) -> WellnessReport {
         let earliestAllowed = now.addingTimeInterval(-Double(lookbackDays) * 86_400)
         let readings = rawReadings.filter { item in
-            guard item.value.isFinite, item.value >= 0,
+            guard usedMetrics.contains(item.metric), item.value.isFinite, item.value >= 0,
                   item.date <= now, item.date >= earliestAllowed,
                   item.end >= item.date, item.end <= now else { return false }
-            if item.metric == .sleepAnalysis && item.end == item.date { return false }
+            // Broad input quality bounds, not thresholds for interpreting a person's health.
+            switch item.metric {
+            case .sleepAnalysis: return item.end > item.date && [1, 3, 4, 5].contains(item.value)
+            case .heartRate, .restingHeartRate: return (20...250).contains(item.value)
+            case .heartRateVariability, .heartRateVariabilityRMSSD: return (1...500).contains(item.value)
+            case .bloodOxygen: return item.value > 0 && item.value <= 1
+            case .respiratoryRate, .sleepingWristTemperature: return item.value > 0
+            default: break
+            }
             return true
         }
         let grouped = Dictionary(grouping: readings, by: \.metric).mapValues { items in
             let sources = Dictionary(grouping: items, by: \.source)
-            let selected = sources.keys.sorted().max { a, b in
-                let aDays = Set((sources[a] ?? []).map { calendar.startOfDay(for: $0.date) }).count
-                let bDays = Set((sources[b] ?? []).map { calendar.startOfDay(for: $0.date) }).count
-                return aDays < bDays
+            // Prefer a usable current source over a retired device with more history.
+            // Workouts are exclusion intervals, so every source can veto a resting score.
+            if items.first?.metric == .workouts { return items.sorted { $0.date < $1.date } }
+            let ranked = sources.map { source, samples in
+                let days = Set(samples.map { calendar.startOfDay(for: $0.date) }).count
+                let age = now.timeIntervalSince(samples.map(\.end).max() ?? .distantPast)
+                let cardiac = [.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD].contains(samples[0].metric)
+                let window: TimeInterval = cardiac ? 5400 : 129600
+                let current = age < window && days >= 8
+                return (name: source, days: days, current: current)
             }
-            return (selected.flatMap { sources[$0] } ?? []).sorted { $0.date < $1.date }
+            let selected = ranked.max {
+                if $0.current != $1.current { return $1.current }
+                if $0.days != $1.days { return $0.days < $1.days }
+                return $0.name > $1.name
+            }
+            return (selected.flatMap { sources[$0.name] } ?? []).sorted {
+                if $0.date != $1.date { return $0.date < $1.date }
+                if $0.end != $1.end { return $0.end < $1.end }
+                if $0.value != $1.value { return $0.value < $1.value }
+                return ($0.motion ?? "") < ($1.motion ?? "")
+            }
         }
         let maxDurations = grouped.mapValues { items in
             items.reduce(0.0) { max($0, $1.end.timeIntervalSince($1.date)) }
@@ -156,35 +226,21 @@ enum WellnessCalculator {
             workouts.contains { $0.date <= date && $0.end >= date }
         }
         let heartRates = values(.heartRate)
-        let inactiveHeartRates = heartRates.filter { $0.value > 0 && $0.motion != "active" && !inWorkoutRecovery($0.date) }
+        let sleepSamples = values(.sleepAnalysis)
+        let sleeps = sleepEpisodes(sleepSamples)
+        let mainSleeps = sleeps.filter { $0.hours >= 3 }
+        func asleep(_ date: Date) -> Bool {
+            let i = lowerBound(sleepSamples, date.addingTimeInterval(-(maxDurations[.sleepAnalysis] ?? 0)))
+            for item in sleepSamples[i...] {
+                if item.date > date { break }
+                if item.end > date { return true }
+            }
+            return false
+        }
         let activeHeartRates = heartRates.filter { $0.motion == "active" }
 
-        var baselineCache: [BaselineKey: [Double]] = [:]
-        func baseline(_ metric: HealthMetric, at date: Date, matchingTime: Bool = true) -> [Double] {
-            let key = BaselineKey(metric: metric, date: date, matchingTime: matchingTime)
-            if let cached = baselineCache[key] { return cached }
-            let dayStart = calendar.startOfDay(for: date)
-            let windowStart = date.addingTimeInterval(-Double(baselineWindowDays) * 86_400)
-            let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
-            let sourceItems = metric == .heartRate ? inactiveHeartRates : values(metric)
-            let startIndex = lowerBound(sourceItems, windowStart)
-            var byDay: [Date: [Double]] = [:]
-            var index = startIndex
-            while index < sourceItems.count {
-                let item = sourceItems[index]
-                index += 1
-                if item.date >= dayStart { break }
-                guard item.value > 0 else { continue }
-                if matchingTime {
-                    let other = calendar.component(.hour, from: item.date) * 60 + calendar.component(.minute, from: item.date)
-                    let distance = abs(minute - other)
-                    guard min(distance, 1440 - distance) <= 180 else { continue }
-                }
-                byDay[calendar.startOfDay(for: item.date), default: []].append(item.value)
-            }
-            let result = byDay.values.map { median($0) }
-            baselineCache[key] = result
-            return result
+        func dailyBaseline(_ metric: HealthMetric, at date: Date) -> [Double] {
+            Reference(values(metric), calendar: calendar).medians(before: date, matchingTime: false)
         }
 
         func load(_ metric: HealthMetric, from start: Date, to end: Date) -> Double {
@@ -229,50 +285,77 @@ enum WellnessCalculator {
                 || hasActiveHeartRate(near: date)
         }
 
-        var baselineDays = 0
-        func stress(at date: Date) -> (value: Double, date: Date, confidence: String)? {
-            guard !isActive(at: date) else { return nil }
-            let recentCutoff = date.addingTimeInterval(-90 * 60)
-            for metric in [HealthMetric.heartRateVariabilityRMSSD, .heartRateVariability] {
-                let items = values(metric)
-                var recent: [Reading] = []
-                var idx = lowerBound(items, recentCutoff)
-                while idx < items.count {
-                    let item = items[idx]
-                    idx += 1
-                    if item.date > date { break }
-                    if item.value > 0 && date.timeIntervalSince(item.date) < 90 * 60 && !isActive(at: item.date) {
-                        recent.append(item)
-                    }
+        let methods: [HealthMetric] = [.heartRateVariabilityRMSSD, .heartRateVariability]
+        var quiet: [HealthMetric: [Reading]] = [:]
+        for metric in methods + [.heartRate] {
+            quiet[metric] = values(metric).filter {
+                $0.motion != "active" && !asleep($0.date) && !isActive(at: $0.date)
+            }
+        }
+        var references: [HealthMetric: Reference] = [:]
+        func restingBaseline(_ metric: HealthMetric, at date: Date) -> [Double] {
+            if references[metric] == nil { references[metric] = Reference(quiet[metric] ?? [], calendar: calendar) }
+            return references[metric]?.medians(before: date, matchingTime: true) ?? []
+        }
+        let inactiveHeartRates = quiet[.heartRate] ?? []
+        struct Observation {
+            let value: Double
+            let date: Date
+            let confidence: String
+            let evidence: WellnessReport.StressEvidence
+            let days: Int
+        }
+        var stressDays = 0
+        func stress(at date: Date, since start: Date? = nil) -> Observation? {
+            guard !isActive(at: date), !asleep(date) else { return nil }
+            let cutoff = max(start ?? .distantPast, date.addingTimeInterval(-90 * 60))
+            var best: Observation?
+            for metric in methods {
+                let items = quiet[metric] ?? []
+                let index = lowerBound(items, cutoff)
+                let recent = items[index...].prefix { $0.date <= date }.filter { item in
+                    date.timeIntervalSince(item.date) < 90 * 60 &&
+                        !sleeps.contains { $0.end > item.date && $0.start <= date } &&
+                        !workouts.contains { $0.end > item.date && $0.date <= date }
                 }
                 guard let latest = recent.last else { continue }
-                let reference = baseline(metric, at: latest.date)
-                baselineDays = max(baselineDays, reference.count)
+                let reference = restingBaseline(metric, at: latest.date)
+                if start == nil { stressDays = max(stressDays, reference.count) }
                 guard reference.count >= 7 else { continue }
-                let smoothed = median(recent.suffix(3).map { log($0.value) })
+                if let best, latest.date <= best.date { continue }
+
+                // Give repeated uploads in the same five minutes a single vote.
+                let clusters = Dictionary(grouping: recent) { Int($0.date.timeIntervalSince1970 / 300) }
+                let logValues = clusters.keys.sorted().suffix(3).map { key in
+                    median((clusters[key] ?? []).map { log($0.value) })
+                }
+                let smoothed = median(logValues)
                 let hrv = -deviation(smoothed, from: reference.map(log), floor: 0.15)
                 let hrStart = latest.date.addingTimeInterval(-10 * 60)
                 let hrEnd = min(date, latest.date.addingTimeInterval(10 * 60))
-                var nearby: [Reading] = []
-                var hrIdx = lowerBound(inactiveHeartRates, hrStart)
-                while hrIdx < inactiveHeartRates.count {
-                    let item = inactiveHeartRates[hrIdx]
-                    hrIdx += 1
-                    if item.date > hrEnd { break }
-                    if !isActive(at: item.date) { nearby.append(item) }
-                }
-                let hrReference = baseline(.heartRate, at: latest.date)
-                let corroborated = !nearby.isEmpty && hrReference.count >= 7
-                let activation = corroborated ? 0.7 * hrv + 0.3 * deviation(median(nearby.map(\.value)), from: hrReference, floor: 5) : hrv
+                let nearby = inactiveHeartRates[lowerBound(inactiveHeartRates, hrStart)...].prefix { $0.date <= hrEnd }
+                let hrReference = nearby.isEmpty ? [] : restingBaseline(.heartRate, at: latest.date)
+                let corroborated = hrReference.count >= 7
+                let heart = corroborated ? median(nearby.map(\.value)) : nil
+                let hrZ = heart.map { deviation($0, from: hrReference, floor: 5) }
+                let conflict = hrZ.map { abs(hrv - $0) >= 2 && hrv * $0 < 0 } ?? false
+                // Shrink isolated or conflicting evidence toward the personal midpoint.
+                let reliability = conflict ? 0.5 : corroborated || logValues.count > 1 ? 1.0 : 0.65
+                let activation = hrZ.map { 0.7 * hrv + 0.3 * $0 } ?? hrv
                 let knownRest = nearby.contains { $0.motion == "sedentary" }
-                return (clamp(30 + 20 * activation), latest.date, corroborated && knownRest && reference.count >= 14 ? "high" : corroborated ? "medium" : "low")
+                let strong = knownRest && reference.count >= 14 && logValues.count >= 2
+                let stale = date.timeIntervalSince(latest.date) >= 60 * 60
+                let confidence = conflict || stale || !corroborated ? "low" : strong ? "high" : "medium"
+                let evidence = WellnessReport.StressEvidence(
+                    method: metric == .heartRateVariabilityRMSSD ? "RMSSD" : "SDNN",
+                    recentMS: round1(exp(smoothed)), typicalMS: round1(median(reference)),
+                    sampleCount: logValues.count, heartRate: heart.map(round1),
+                    typicalHeartRate: corroborated ? round1(median(hrReference)) : nil, conflicting: conflict)
+                best = Observation(value: clamp(30 + 20 * reliability * activation), date: latest.date,
+                                   confidence: confidence, evidence: evidence, days: reference.count)
             }
-            return nil
+            return best
         }
-
-        // Sleep episodes & true overnight sleeping HR / HRV extraction
-        let sleeps = sleepEpisodes(values(.sleepAnalysis).filter { [1.0, 3, 4, 5].contains($0.value) })
-        let mainSleeps = sleeps.filter { $0.hours >= 3 }
 
         func overnightHR(for sleep: Sleep) -> Double? {
             let startIdx = lowerBound(heartRates, sleep.start)
@@ -281,22 +364,10 @@ enum WellnessCalculator {
             while idx < heartRates.count {
                 let item = heartRates[idx]
                 idx += 1
-                if item.date > sleep.end { break }
-                if item.value > 0 { samples.append(item.value) }
+                if item.date >= sleep.end { break }
+                if asleep(item.date), item.motion != "active" { samples.append(item.value) }
             }
-            if samples.count >= 3 {
-                return median(samples)
-            }
-            let rhrItems = values(.restingHeartRate)
-            var rhrIdx = lowerBound(rhrItems, sleep.start)
-            var rhrSamples: [Double] = []
-            while rhrIdx < rhrItems.count {
-                let item = rhrItems[rhrIdx]
-                rhrIdx += 1
-                if item.date > sleep.end.addingTimeInterval(3600) { break }
-                if item.value > 0 { rhrSamples.append(item.value) }
-            }
-            return rhrSamples.isEmpty ? nil : median(rhrSamples)
+            return samples.count >= 3 ? median(samples) : nil
         }
 
         func overnightHRV(_ metric: HealthMetric, for sleep: Sleep) -> Double? {
@@ -306,8 +377,8 @@ enum WellnessCalculator {
             while idx < items.count {
                 let item = items[idx]
                 idx += 1
-                if item.date > sleep.end.addingTimeInterval(3600) { break }
-                if item.value > 0 { vals.append(item.value) }
+                if item.date >= sleep.end { break }
+                if asleep(item.date), item.motion != "active" { vals.append(item.value) }
             }
             return vals.isEmpty ? nil : median(vals)
         }
@@ -324,65 +395,24 @@ enum WellnessCalculator {
         let observedMaxHR = positiveHRValues.isEmpty ? 185.0 : positiveHRValues[min(positiveHRValues.count - 1, Int(Double(positiveHRValues.count - 1) * 0.99))]
         let hrMax = max(165.0, max(observedMaxHR, restingHRRef + 60.0))
 
-        func trimp(from start: Date, to end: Date) -> Double {
-            guard heartRates.count >= 2 else { return 0 }
-            var idx = lowerBound(heartRates, start)
-            var total = 0.0
-            var previous: Reading?
-            while idx < heartRates.count {
-                let current = heartRates[idx]
-                idx += 1
-                if current.date > end { break }
-                guard current.value > 0 else { continue }
-                if let prev = previous {
-                    let dt = current.date.timeIntervalSince(prev.date)
-                    if dt > 0 && dt <= 600 {
-                        let meanHR = (prev.value + current.value) / 2
-                        if meanHR > restingHRRef + 12 || inWorkout(current.date) {
-                            let hrr = min(1.0, max(0.0, (meanHR - restingHRRef) / (hrMax - restingHRRef)))
-                            if hrr > 0.05 {
-                                let minutes = min(dt, 300.0) / 60.0
-                                total += minutes * hrr * 0.64 * exp(1.92 * hrr)
-                            }
-                        }
-                    }
-                }
-                previous = current
-            }
-            return total
-        }
-
-        // Compute daily TRIMP over the last 60 days in a single pass
-        var dailyTrimpByDay: [Date: Double] = [:]
-        if heartRates.count >= 2 {
-            var prev: Reading?
-            for current in heartRates where current.value > 0 {
-                if let previous = prev {
-                    let dt = current.date.timeIntervalSince(previous.date)
-                    if dt > 0 && dt <= 600 {
-                        let meanHR = (previous.value + current.value) / 2
-                        if meanHR > restingHRRef + 12 || inWorkout(current.date) {
-                            let hrr = min(1.0, max(0.0, (meanHR - restingHRRef) / (hrMax - restingHRRef)))
-                            if hrr > 0.05 {
-                                let minutes = min(dt, 300.0) / 60.0
-                                let day = calendar.startOfDay(for: current.date)
-                                dailyTrimpByDay[day, default: 0] += minutes * hrr * 0.64 * exp(1.92 * hrr)
-                            }
-                        }
-                    }
-                }
-                prev = current
-            }
-        }
-
-        // Compute 7d / 28d EWMA training load (Williams et al., BJSM 2017)
+        // Require evidence of exertion. A high seated HR must not also debit exercise.
         let todayStart = calendar.startOfDay(for: now)
-        let activeAwakeTrimp: Double = {
-            if let sleep = mainSleeps.last, now.timeIntervalSince(sleep.end) < 30 * 3600 {
-                return max(dailyTrimpByDay[todayStart] ?? 0, trimp(from: sleep.end, to: now))
-            }
-            return dailyTrimpByDay[todayStart] ?? 0
-        }()
+        let wake = mainSleeps.last.flatMap { now.timeIntervalSince($0.end) < 30 * 3600 ? $0.end : nil }
+        var dailyTrimpByDay: [Date: Double] = [:]
+        var awakeTrimp = 0.0
+        for (previous, current) in zip(heartRates, heartRates.dropFirst()) {
+            let dt = current.date.timeIntervalSince(previous.date)
+            guard dt > 0, dt <= 600,
+                  (previous.motion == "active" && current.motion == "active") ||
+                  (inWorkout(previous.date) && inWorkout(current.date)) else { continue }
+            let mean = (previous.value + current.value) / 2
+            let reserve = min(1, (mean - restingHRRef) / (hrMax - restingHRRef))
+            guard reserve > 0.05 else { continue }
+            let strain = min(dt, 300) / 60 * reserve * 0.64 * exp(1.92 * reserve)
+            dailyTrimpByDay[calendar.startOfDay(for: current.date), default: 0] += strain
+            if let wake, previous.date >= wake { awakeTrimp += strain }
+        }
+
         func ewmaTrainingLoad() -> WellnessEstimates.TrainingLoad? {
             let candidates: [(String, [Date: Double])] = [
                 ("trimp", dailyTrimpByDay),
@@ -391,7 +421,8 @@ enum WellnessCalculator {
                 ("steps", Dictionary(grouping: values(.steps), by: { calendar.startOfDay(for: $0.date) }).mapValues { $0.reduce(0) { $0 + $1.value } })
             ]
             for (sourceName, byDay) in candidates {
-                let activeDays = byDay.filter { $0.key < todayStart && $0.value > 0 }.count
+                let start = calendar.date(byAdding: .day, value: -27, to: todayStart) ?? todayStart
+                let activeDays = byDay.filter { $0.key >= start && $0.key < todayStart && $0.value > 0 }.count
                 guard activeDays >= 7 else { continue }
                 let lambdaAcute = 2.0 / 8.0
                 let lambdaChronic = 2.0 / 29.0
@@ -400,7 +431,7 @@ enum WellnessCalculator {
                 var initialized = false
                 for offset in stride(from: 27, through: 0, by: -1) {
                     guard let day = calendar.date(byAdding: .day, value: -offset, to: todayStart) else { continue }
-                    let dayLoad = (offset == 0 && sourceName == "trimp") ? activeAwakeTrimp : (byDay[day] ?? 0)
+                    let dayLoad = byDay[day] ?? 0
                     if !initialized {
                         acute = dayLoad
                         chronic = dayLoad
@@ -412,7 +443,7 @@ enum WellnessCalculator {
                 }
                 let ratio = chronic > 0.001 ? round1(acute / chronic) : nil
                 return WellnessEstimates.TrainingLoad(
-                    todayTrimp: round1(activeAwakeTrimp),
+                    todayTrimp: round1(wake == nil ? dailyTrimpByDay[todayStart] ?? 0 : awakeTrimp),
                     acute7d: round1(acute),
                     chronic28d: round1(chronic),
                     ratio: ratio,
@@ -422,52 +453,39 @@ enum WellnessCalculator {
             return nil
         }
 
-        // Sleep Regularity Index (SRI, 0...100, Phillips 2017 / Windred SLEEP 2024)
+        // Compare complete local days only. Missing days break a pair and the current
+        // afternoon must not count as a known awake evening. Sample actual asleep stages.
         func computeSleepRegularity() -> Double? {
-            guard !sleeps.isEmpty else { return nil }
-            let windowDays = 14
-            guard let windowStart = calendar.date(byAdding: .day, value: -windowDays, to: todayStart) else { return nil }
-            var activeDayIndices: Set<Int> = []
-            for s in sleeps {
-                if let d1 = calendar.dateComponents([.day], from: windowStart, to: calendar.startOfDay(for: s.start)).day, d1 >= 0, d1 <= windowDays {
-                    activeDayIndices.insert(d1)
-                }
-                if let d2 = calendar.dateComponents([.day], from: windowStart, to: calendar.startOfDay(for: s.end)).day, d2 >= 0, d2 <= windowDays {
-                    activeDayIndices.insert(d2)
-                }
-            }
-            guard activeDayIndices.count >= 5 else { return nil }
-            // 96 epochs of 15 minutes per day
-            let epochsPerDay = 96
-            let totalDays = windowDays + 1
-            var grid = Array(repeating: Array(repeating: false, count: epochsPerDay), count: totalDays)
-            for s in sleeps where s.end > windowStart && s.start < now {
-                let clampedStart = max(s.start, windowStart)
-                let clampedEnd = min(s.end, now)
-                let startEpoch = Int(clampedStart.timeIntervalSince(windowStart) / 900)
-                let endEpoch = Int(ceil(clampedEnd.timeIntervalSince(windowStart) / 900))
-                for epoch in max(0, startEpoch)..<min(totalDays * epochsPerDay, endEpoch) {
-                    grid[epoch / epochsPerDay][epoch % epochsPerDay] = true
-                }
-            }
+            guard !mainSleeps.isEmpty else { return nil }
+            var previous: [Bool]?
             var pairs = 0
             var matches = 0
-            for day in 0..<(totalDays - 1) {
-                guard activeDayIndices.contains(day) && activeDayIndices.contains(day + 1) else { continue }
-                for epoch in 0..<epochsPerDay {
-                    pairs += 1
-                    if grid[day][epoch] == grid[day + 1][epoch] {
-                        matches += 1
-                    }
+            for offset in -14 ... -1 {
+                guard let day = calendar.date(byAdding: .day, value: offset, to: todayStart),
+                      let end = calendar.date(byAdding: .day, value: 1, to: day),
+                      end.timeIntervalSince(day) == 86_400,
+                      mainSleeps.contains(where: { $0.start < end && $0.end > day }) else {
+                    previous = nil
+                    continue
                 }
+                let grid = (0..<96).map { asleep(day.addingTimeInterval(Double($0 * 900 + 450))) }
+                if let previous {
+                    pairs += 96
+                    matches += zip(previous, grid).filter { $0 == $1 }.count
+                }
+                previous = grid
             }
-            guard pairs >= 5 * epochsPerDay else { return nil }
-            let pSame = Double(matches) / Double(pairs)
-            return round1(clamp(-100.0 + 200.0 * pSame))
+            guard pairs >= 5 * 96 else { return nil }
+            return round1(clamp(-100 + 200 * Double(matches) / Double(pairs)))
         }
 
         let active = isActive(at: now)
         let currentStress = stress(at: now)
+        if let currentStress { stressDays = currentStress.days }
+        var baselineDays = stressDays
+        var sleepDays = 0
+        var budget: WellnessReport.EnergyBudget?
+        var intervals: [WellnessReport.Interval] = []
         var context: [String] = []
         var stressScore = currentStress.map {
             WellnessEstimates.Score(value: Int($0.value.rounded()), measuredAt: $0.date.ISO8601Format(),
@@ -475,13 +493,18 @@ enum WellnessCalculator {
         }
         if active { context.append("Recent activity; stress is withheld during exertion and workout recovery.") }
 
-        // Multi-vital physiological strain radar (Oura / smartwatch multi-signal outlier pattern)
+        if currentStress?.evidence.conflicting == true {
+            context.append("Heart rate and HRV point in different directions. Stress confidence is low.")
+        }
+
+        var comparedVitals = 0
         var vitalOutliers: [String] = []
         var extremeVitalShift = false
         for metric in [HealthMetric.sleepingWristTemperature, .respiratoryRate, .bloodOxygen, .breathingDisturbances] {
             guard let latest = values(metric).last, now.timeIntervalSince(latest.date) < 36 * 3600 else { continue }
-            let reference = baseline(metric, at: latest.date, matchingTime: false)
+            let reference = dailyBaseline(metric, at: latest.date)
             guard reference.count >= 7 else { continue }
+            comparedVitals += 1
             let floor: Double = switch metric {
             case .bloodOxygen: 0.01
             case .sleepingWristTemperature: 0.2
@@ -508,8 +531,13 @@ enum WellnessCalculator {
         var autonomicBalanceValue: WellnessEstimates.AutonomicBalance?
 
         if let sleep = mainSleeps.last, now.timeIntervalSince(sleep.end) < 30 * 3600 {
-            let previous = mainSleeps.filter { $0.end < sleep.start }
-            let sleepDays = Set(previous.map { calendar.startOfDay(for: $0.end) }).count
+            let wakeDay = calendar.startOfDay(for: sleep.end)
+            let priorDays = Dictionary(grouping: mainSleeps.filter { $0.end < wakeDay && $0.end < sleep.start }) {
+                calendar.startOfDay(for: $0.end)
+            }
+            let previous = priorDays.values.compactMap { $0.max { $0.hours < $1.hours } }
+                .sorted { $0.end < $1.end }.suffix(baselineWindowDays)
+            sleepDays = previous.count
             baselineDays = max(baselineDays, sleepDays)
 
             // Overnight sleeping HR + baseline check
@@ -521,6 +549,7 @@ enum WellnessCalculator {
             var overnightHRZ: Double?
             if let lastNightHR, priorNightHRs.count >= 7 {
                 let z = deviation(lastNightHR, from: priorNightHRs, floor: 3)
+                comparedVitals += 1
                 overnightHRZ = z
                 if z >= 1.5 { vitalOutliers.append("Overnight Heart Rate") }
             }
@@ -533,21 +562,23 @@ enum WellnessCalculator {
                     return (s.end, v)
                 }
                 let lastNightHRV = overnightHRV(metric, for: sleep)
+                let weekStart = calendar.date(byAdding: .day, value: -6, to: wakeDay) ?? wakeDay
                 let recent7dEntries = (priorNightHRVs + (lastNightHRV.map { [(sleep.end, $0)] } ?? []))
-                    .filter { now.timeIntervalSince($0.end) <= 7 * 86_400 }
-                let allRecent7d = Dictionary(grouping: recent7dEntries, by: { calendar.startOfDay(for: $0.end) })
-                    .values.map { median($0.map(\.value)) }
-                let baselineVals = priorNightHRVs.map(\.value)
-                guard baselineVals.count >= 7 else { continue }
-                baselineDays = max(baselineDays, baselineVals.count)
-                let baselineLogs = baselineVals.map(log)
+                    .filter { $0.end >= weekStart }
+                let allRecent7d = recent7dEntries.map(\.value)
+                guard let lastNightHRV, priorNightHRVs.count >= 7 else { continue }
+                // Overnight recovery can calibrate after seven nights. The multi-night trend
+                // needs a separate reference window that excludes the entire recent week.
+                let nightZ = deviation(log(lastNightHRV), from: priorNightHRVs.map { log($0.value) }, floor: 0.15)
+                if overnightHRVZ == nil {
+                    comparedVitals += 1
+                    overnightHRVZ = nightZ
+                    if nightZ <= -1.5 { vitalOutliers.append("Overnight HRV") }
+                }
+                let baselineLogs = priorNightHRVs.filter { $0.end < weekStart }.map { log($0.value) }
+                guard baselineLogs.count >= 7 else { continue }
                 let centerLog = median(baselineLogs)
                 let spreadLog = max(0.10, 1.4826 * median(baselineLogs.map { abs($0 - centerLog) }))
-                if let lastNightHRV {
-                    let z = deviation(log(lastNightHRV), from: baselineLogs, floor: 0.15)
-                    overnightHRVZ = z
-                    if z <= -1.5 { vitalOutliers.append("Overnight HRV") }
-                }
                 if allRecent7d.count >= 3 {
                     let recentLogs = allRecent7d.map(log)
                     let meanLog = recentLogs.reduce(0, +) / Double(recentLogs.count)
@@ -561,10 +592,8 @@ enum WellnessCalculator {
                     let sleepComp = 80 * min(1, sleep.hours / goal) + 20 * sleep.continuity
                     var rWeighted = sleepComp * 0.25 + clamp(70 + 15 * trendZ) * 0.15
                     var rWeight = 0.40
-                    if let hrvZ = overnightHRVZ {
-                        rWeighted += clamp(72 + 14 * hrvZ) * 0.35
-                        rWeight += 0.35
-                    }
+                    rWeighted += clamp(72 + 14 * nightZ) * 0.35
+                    rWeight += 0.35
                     if let hrZ = overnightHRZ {
                         rWeighted += clamp(72 - 14 * hrZ) * 0.25
                         rWeight += 0.25
@@ -574,15 +603,15 @@ enum WellnessCalculator {
                         status: status,
                         hrv7dRollingMs: round1(exp(meanLog)),
                         hrvBaselineMs: round1(exp(centerLog)),
-                        hrv7dCVPercent: round1(cvPercent),
+                        hrv7dCVPercent: cvPercent <= 100 ? round1(cvPercent) : nil,
                         nightsInWindow: allRecent7d.count
                     )
+                    break
                 }
-                break
             }
 
             if vitalOutliers.count >= 2 {
-                context.append("Multiple overnight vitals shifted from baseline (\(vitalOutliers.prefix(3).joined(separator: ", "))); recovery may be strained.")
+                context.append("Multiple vitals shifted from baseline (\(vitalOutliers.prefix(3).joined(separator: ", "))). Confidence is lower.")
             }
 
             if sleepDays >= 7 {
@@ -601,18 +630,6 @@ enum WellnessCalculator {
                     weighted += clamp(75 + 12 * hrvZ) * 0.25
                     weight += 0.25
                     recoverySignals += 1
-                } else {
-                    for metric in [HealthMetric.heartRateVariabilityRMSSD, .heartRateVariability] {
-                        let overnight = values(metric).filter { $0.date >= sleep.start && $0.date <= sleep.end.addingTimeInterval(3600) && $0.value > 0 }
-                        guard !overnight.isEmpty else { continue }
-                        let reference = baseline(metric, at: sleep.start, matchingTime: false)
-                        guard reference.count >= 7 else { continue }
-                        let z = deviation(median(overnight.map { log($0.value) }), from: reference.map(log), floor: 0.15)
-                        weighted += clamp(75 + 12 * z) * 0.25
-                        weight += 0.25
-                        recoverySignals += 1
-                        break
-                    }
                 }
 
                 if let hrZ = overnightHRZ {
@@ -621,7 +638,7 @@ enum WellnessCalculator {
                     recoverySignals += 1
                 } else {
                     let overnight = values(.restingHeartRate).filter { $0.date >= sleep.start && $0.date <= sleep.end.addingTimeInterval(3600) && $0.value > 0 }
-                    let reference = baseline(.restingHeartRate, at: sleep.start, matchingTime: false)
+                    let reference = dailyBaseline(.restingHeartRate, at: sleep.start)
                     if !overnight.isEmpty, reference.count >= 7 {
                         let z = -deviation(median(overnight.map(\.value)), from: reference, floor: 3)
                         weighted += clamp(75 + 12 * z) * 0.15
@@ -631,7 +648,8 @@ enum WellnessCalculator {
                 }
 
                 // Exponentially decayed 10-day sleep debt (tau = 4 days)
-                let recentSleeps = Array(previous.suffix(9)) + [sleep]
+                let debtStart = calendar.date(byAdding: .day, value: -9, to: wakeDay) ?? wakeDay
+                let recentSleeps = previous.filter { $0.end >= debtStart } + [sleep]
                 var debtWeightedSum = 0.0
                 var debtWeightTotal = 0.0
                 for entry in recentSleeps {
@@ -647,47 +665,53 @@ enum WellnessCalculator {
                 // Physical load: prioritize Banister TRIMP (validated HR) over noisy activeEnergy
                 var activityDrain = 0.0
                 let priorTrimpDays = dailyTrimpByDay.filter { $0.key < calendar.startOfDay(for: sleep.start) && $0.value > 0 }.map(\.value)
-                if priorTrimpDays.count >= 7, median(priorTrimpDays) > 0 {
-                    activityDrain = min(30, 20 * trimp(from: sleep.end, to: now) / median(priorTrimpDays))
+                var activitySource: String?
+                if awakeTrimp > 0, priorTrimpDays.count >= 7, median(priorTrimpDays) > 0 {
+                    activityDrain = min(30, 20 * awakeTrimp / median(priorTrimpDays))
+                    activitySource = "Workout heart rate"
                 } else {
                     for metric in [HealthMetric.activeEnergy, .exerciseMinutes, .steps] {
                         let daily = Dictionary(grouping: values(metric).filter { $0.date < sleep.start }, by: { calendar.startOfDay(for: $0.date) }).values.map { $0.reduce(0) { $0 + $1.value } }
-                        if daily.count >= 7, median(daily) > 0 {
-                            activityDrain = min(30, 20 * load(metric, from: sleep.end, to: now) / median(daily))
+                        let amount = load(metric, from: sleep.end, to: now)
+                        if amount > 0, daily.count >= 7, median(daily) > 0 {
+                            activitySource = metric.rawValue
+                            activityDrain = min(30, 20 * amount / median(daily))
                             break
                         }
                     }
                 }
 
-                // Daytime stress drain + autonomic balance (Firstbeat stress vs. recovery minutes)
+                // Non-overlapping completed quarters. Never carry a sample into an empty period.
                 var stressDrain = 0.0
                 var restRecharge = 0.0
-                var covered = 0
-                var stressMins = 0
-                var recoveryMins = 0
-                var activeMins = 0
-                var observedMins = 0
-                var point = sleep.end.addingTimeInterval(15 * 60)
-                while point <= now {
-                    if isActive(at: point) {
-                        activeMins += 15
-                    } else if let observation = stress(at: point), point.timeIntervalSince(observation.date) <= 30 * 60 {
-                        stressDrain += max(0, observation.value - 30) / 70 * 1.5
-                        restRecharge += observation.value < 25 ? 0.25 : 0
-                        covered += 1
-                        observedMins += 15
-                        if observation.value >= 55 { stressMins += 15 }
-                        else if observation.value <= 25 { recoveryMins += 15 }
+                var start = sleep.end
+                while start.addingTimeInterval(900) <= now {
+                    let end = start.addingTimeInterval(900)
+                    let last = Date(timeIntervalSinceReferenceDate: end.timeIntervalSinceReferenceDate.nextDown)
+                    let interval: WellnessReport.Interval
+                    if asleep(start.addingTimeInterval(450)) {
+                        interval = .asleep
+                    } else if isActive(at: last) || workouts.contains(where: { $0.date < end && $0.end > start })
+                        || activeHeartRates.dropFirst(lowerBound(activeHeartRates, start)).first.map({ $0.date < end }) == true {
+                        interval = .active
+                    } else if let observation = stress(at: last, since: start) {
+                        let weight = observation.confidence == "low" ? 0.5 : 1.0
+                        stressDrain += max(0, observation.value - 30) / 70 * 1.5 * weight
+                        restRecharge += observation.value <= 25 ? 0.25 * weight : 0
+                        interval = observation.value >= 55 ? .elevated : observation.value <= 25 ? .restful : .typical
+                    } else {
+                        interval = .unknown
                     }
-                    point = point.addingTimeInterval(15 * 60)
+                    intervals.append(interval)
+                    start = end
                 }
-                if observedMins > 0 || activeMins > 0 {
-                    autonomicBalanceValue = WellnessEstimates.AutonomicBalance(
-                        stressMinutes: stressMins,
-                        recoveryMinutes: recoveryMins,
-                        activeMinutes: activeMins,
-                        observedMinutes: observedMins
-                    )
+                let covered = intervals.filter(\.observed).count
+                let activeCount = intervals.filter { $0 == .active }.count
+                if covered > 0 || activeCount > 0 {
+                    autonomicBalanceValue = .init(
+                        stressMinutes: intervals.filter { $0 == .elevated }.count * 15,
+                        recoveryMinutes: intervals.filter { $0 == .restful }.count * 15,
+                        activeMinutes: activeCount * 15, observedMinutes: covered * 15)
                 }
 
                 // Borbely Two-Process Sleep Model: Process S (saturating homeostatic pressure) + Process C (circadian rhythm)
@@ -709,15 +733,30 @@ enum WellnessCalculator {
                 let morningReserve = clamp(weighted / weight - debt * 4)
                 let accumulatedLoad = homeostaticLoad + activityDrain + stressDrain
                 let remaining = morningReserve > 0 ? morningReserve * exp(-accumulatedLoad / morningReserve) : 0
-                let value = clamp(remaining + circadianAdjustment + min(10, naps * 8) + min(5, restRecharge))
+                let timed = clamp(remaining + circadianAdjustment)
+                let value = clamp(timed + min(10, naps * 8) + min(5, restRecharge))
+                // Allocate the exponential loss proportionally. Round cumulative totals so rows reconcile.
+                let cost = accumulatedLoad > 0 ? (morningReserve - remaining) / accumulatedLoad : 0
+                let morning = Int(morningReserve.rounded())
+                let afterTime = Int((morningReserve - homeostaticLoad * cost).rounded())
+                let afterActivity = Int((remaining + stressDrain * cost).rounded())
+                let net = Int(remaining.rounded())
+                let afterTiming = Int(timed.rounded())
 
                 let freshSignal = [HealthMetric.heartRate, .heartRateVariability, .heartRateVariabilityRMSSD]
                     .compactMap { values($0).last(where: { $0.value > 0 && now.timeIntervalSince($0.date) < 90 * 60 })?.date }
                     .max()
                 let hasConfidencePenalty = extremeVitalShift || vitalOutliers.count >= 2 || active
                 if let freshSignal {
-                    let coverage = awakeHours > 0 ? Double(covered) / max(1, awakeHours * 4) : 1
-                    let confidence = !hasConfidencePenalty && recoverySignals >= 2 && sleepDays >= 14 && coverage >= 0.5 ? "high" : recoverySignals > 0 && coverage >= 0.25 ? "medium" : "low"
+                    budget = .init(sleepMinutes: Int((sleep.hours * 60).rounded()), goalMinutes: Int(goal * 60),
+                        shortfallMinutes: Int((debt * 60).rounded()), morning: morning,
+                        awakeCost: morning - afterTime, activityCost: afterTime - afterActivity,
+                        stressCost: afterActivity - net, timing: afterTiming - net,
+                        rest: Int(value.rounded()) - afterTiming, activitySource: activitySource)
+                    let coverage = Double(covered) / Double(max(1, intervals.count))
+                    let high = recoverySignals >= 2 && sleepDays >= 14 && covered >= 4 && coverage >= 0.5
+                    let medium = recoverySignals > 0 && coverage >= 0.25
+                    let confidence = high ? "high" : medium ? "medium" : "low"
                     energyScore = .init(value: Int(value.rounded()), measuredAt: freshSignal.ISO8601Format(),
                         validUntil: freshSignal.addingTimeInterval(90 * 60).ISO8601Format(), confidence: hasConfidencePenalty ? "low" : confidence)
                 }
@@ -729,7 +768,7 @@ enum WellnessCalculator {
             stressScore = .init(value: score.value, measuredAt: score.measuredAt, validUntil: score.validUntil, confidence: "low")
         }
 
-        let vitalsSummary: WellnessEstimates.VitalsSummary? = baselineDays >= 7 ? WellnessEstimates.VitalsSummary(
+        let vitalsSummary: WellnessEstimates.VitalsSummary? = comparedVitals > 0 ? WellnessEstimates.VitalsSummary(
             status: vitalOutliers.count >= 2 ? "elevated" : vitalOutliers.count == 1 ? "mild" : "normal",
             outlierCount: vitalOutliers.count,
             outliers: vitalOutliers
@@ -740,8 +779,8 @@ enum WellnessCalculator {
         if energyScore == nil { context.append("Energy needs a recent main sleep, seven prior sleep days and a recent heart signal.") }
         if stressScore == nil && !active { context.append("Stress needs recent HRV and seven prior days at a similar time.") }
 
-        return WellnessEstimates(
-            algorithm: "pulsewire-wellness-v3",
+        let snapshot = WellnessEstimates(
+            algorithm: "pulsewire-wellness-v4",
             calculatedAt: now.ISO8601Format(),
             stress: stressScore,
             energy: energyScore,
@@ -756,6 +795,8 @@ enum WellnessCalculator {
             vitals: vitalsSummary,
             autonomicBalance: autonomicBalanceValue
         )
+        return WellnessReport(snapshot: snapshot, stressDays: stressDays, sleepDays: sleepDays,
+                              evidence: currentStress?.evidence, energy: budget, wake: wake, intervals: intervals)
     }
 
     private static func sleepEpisodes(_ readings: [Reading]) -> [Sleep] {

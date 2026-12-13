@@ -122,3 +122,20 @@ struct SyncManagerTests {
         #expect(SyncManager(storeFile: file, token: { nil }).syncHistory.isEmpty)
     }
 }
+
+extension SyncManagerTests {
+    @Test func localReportSurvivesRelaunchAndCanBeRemovedWithoutTouchingTheOutbox() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "state.json")
+        let report = WellnessReport.example()
+        try JSONEncoder().encode(report).write(to: folder.appending(path: "estimates.json"))
+        let manager = SyncManager(storeFile: file)
+        #expect(manager.report == report)
+        manager.clearReport()
+        #expect(manager.report == nil)
+        #expect(SyncManager(storeFile: file).report == nil)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+}

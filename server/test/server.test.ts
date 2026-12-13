@@ -601,6 +601,17 @@ test('get_wellness_trends aggregates daily estimate snapshots and averages', asy
   assert.equal(trends.summary.avgEnergy, 70);
   assert.equal(trends.summary.avgReadiness, 75);
   assert.equal(trends.summary.elevatedVitalsDays, 1);
+
+  const v4 = { ...mkSnap(0, 35, 80, 74, 'normal'), algorithm: 'pulsewire-wellness-v4' };
+  await ingest(payload.parse({ ...body(), samples: [], estimates: v4 }), randomUUID(), false);
+  const upgraded = await store.wellnessTrends({ days: 7 });
+  assert.equal(upgraded.days.length, 3);
+  assert.equal(upgraded.days[0]?.algorithm, 'pulsewire-wellness-v3');
+  assert.equal(upgraded.summary.algorithm, v4.algorithm);
+  assert.equal(upgraded.summary.daysInAverages, 1);
+  assert.equal(upgraded.summary.avgStress, 35);
+  assert.equal(upgraded.summary.avgEnergy, 80);
+  assert.equal(upgraded.summary.elevatedVitalsDays, 0);
 });
 
 test('MCP OAuth 2.1 discovery, DCR, PKCE authorization code, MCP bearer auth and refresh rotation', async () => {

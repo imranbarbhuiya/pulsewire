@@ -74,7 +74,7 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
       }
     });
     server.registerTool('get_wellness_trends', {
-      description: 'Daily history and averages of phone-calculated wellness estimates over the past 1-60 days, including stress, energy, readiness (7d rolling HRV vs 60d SWC), sleep regularity (SRI), sleeping HR, TRIMP workload ratio, and overnight vitals status.',
+      description: 'Daily history across versions and averages for the latest algorithm only (summary.daysInAverages) of phone-calculated wellness estimates over the past 1-60 days, including stress, energy, readiness (7d rolling HRV vs 60d SWC), sleep regularity (SRI), sleeping HR, TRIMP workload ratio, and overnight vitals status.',
       inputSchema: wellnessTrendsQuery,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     }, async input => {

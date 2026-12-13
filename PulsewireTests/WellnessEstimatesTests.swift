@@ -177,7 +177,7 @@ struct WellnessEstimatesTests {
     func sustainedModerateStressAndTypicalActivityDoNotPinEnergyToZero(awakeHours: Int) throws {
         let day = longDay(awakeHours: awakeHours)
         let result = calculate(day.samples, at: day.now)
-        #expect(result.algorithm == "pulsewire-wellness-v3")
+        #expect(result.algorithm == "pulsewire-wellness-v4")
         #expect(try #require(result.energy?.value) > 0)
         #expect(try #require(result.energy?.value) < 100)
         #expect(result.slackText.contains("Energy ~0 ") == false)
@@ -287,5 +287,150 @@ struct WellnessEstimatesTests {
         let calmBalance = try #require(calculate(calmDay.samples, at: calmDay.now).autonomicBalance)
         #expect(stressedBalance.observedMinutes > 0)
         #expect(stressedBalance.stressMinutes > calmBalance.stressMinutes)
+    }
+}
+
+extension WellnessEstimatesTests {
+    @Test func excludesSleepAndActivityFromBothSidesOfRestingComparison() {
+        let base = history()
+        for metric in [HealthMetric.workouts, .sleepAnalysis, .steps] {
+            let blocked = (1...10).map { day in
+                sample(metric, metric == .sleepAnalysis ? 3 : 300,
+                       date: now.addingTimeInterval(-Double(day) * 86400 - 900),
+                       duration: metric == .steps ? 240 : 600, source: metric == .workouts ? "other" : "synthetic.watch")
+            }
+            #expect(calculate(base + blocked).stress == nil)
+        }
+        let preWorkout = history().filter { $0.timestamp < now.addingTimeInterval(-1800).ISO8601Format() }
+        let workout = sample(.workouts, 8, date: now.addingTimeInterval(-3000), duration: 480)
+        #expect(calculate(preWorkout + [workout, sample(.heartRateVariabilityRMSSD, 20, date: now.addingTimeInterval(-3600))]).stress == nil)
+        let nap = sample(.sleepAnalysis, 3, date: now.addingTimeInterval(-1200), duration: 1100)
+        #expect(calculate(base + [nap]).stress == nil)
+    }
+
+    @Test func weakAndContradictoryEvidenceReduceConfidence() throws {
+        let conflict = WellnessCalculator.report(history(hrv: 20, heartRate: 50), now: now, calendar: calendar)
+        #expect(conflict.evidence?.conflicting == true)
+        #expect(conflict.snapshot.stress?.confidence == "low")
+        let isolated = history(hrv: 20).filter { $0.type != HealthMetric.heartRate.rawValue }
+        let low = try #require(calculate(isolated).stress)
+        #expect(low.confidence == "low")
+        #expect(low.value < 90)
+        let many = isolated + Array(repeating: sample(.heartRateVariabilityRMSSD, 20), count: 30)
+        #expect(calculate(many).stress == low)
+        #expect(calculate(history(), at: now.addingTimeInterval(3600)).stress?.confidence == "low")
+    }
+
+    @Test func prefersNewestCalibratedMethodAndCanRetireOldSource() throws {
+        var data = history()
+        for day in 0...8 {
+            let date = now.addingTimeInterval(-Double(day) * 86400 - 180)
+            data.append(sample(.heartRateVariability, 60, date: date))
+        }
+        let report = WellnessCalculator.report(data, now: now, calendar: calendar)
+        #expect(report.evidence?.method == "SDNN")
+        #expect(report.stressDays == 8)
+        let old = history().filter { $0.timestamp < now.addingTimeInterval(-3600).ISO8601Format() }
+        let current = (0...8).map { day in
+            sample(.heartRateVariabilityRMSSD, 80, date: now.addingTimeInterval(-Double(day) * 86400 - 180), source: "new")
+        }
+        let changed = WellnessCalculator.report(old + current, now: now, calendar: calendar)
+        #expect(changed.evidence?.typicalMS == 80)
+        #expect(changed.stressDays == 8)
+    }
+
+    @Test func noInventedVitalsOrExerciseFromRestingHR() throws {
+        var samples = history()
+        for day in 0...14 {
+            for minute in 1...20 {
+                samples.append(sample(.heartRate, 100, date: now.addingTimeInterval(-Double(day * 86400 + minute * 60)), motion: "sedentary"))
+            }
+        }
+        let result = calculate(samples)
+        #expect(result.trainingLoad?.source == "activeEnergy")
+        #expect(result.trainingLoad?.todayTrimp == 0)
+        #expect(result.sleepingHeartRate == nil)
+        #expect(result.vitals == nil)
+        let old = history().filter { $0.timestamp < now.addingTimeInterval(-5400).ISO8601Format() }
+        #expect(calculate(old + [sample(.heartRate, 900), sample(.heartRateVariabilityRMSSD, 900)]).energy == nil)
+    }
+
+    @Test func aReadingSupportsAtMostOneCompletedQuarter() {
+        let data = history(hrv: 20, heartRate: 85)
+        let report = WellnessCalculator.report(data, now: now.addingTimeInterval(2400), calendar: calendar)
+        #expect(report.snapshot.autonomicBalance?.observedMinutes == 15)
+        #expect(report.intervals.filter(\.observed).count == 1)
+        #expect(report.intervals.last == .unknown)
+        #expect(report.intervals.contains(.elevated))
+        #expect(report.snapshot.energy?.confidence == "low")
+    }
+
+    @Test func sampleDayReconcilesAndWebhookOmitsPrivateDetails() throws {
+        let report = WellnessReport.example(calendar: calendar)
+        #expect(report.intervals.count == 36)
+        #expect(report.intervals.contains(.unknown))
+        #expect(report.intervals.contains(.active))
+        #expect(report.intervals.contains(.restful))
+        #expect(report.intervals.contains(.elevated))
+        #expect(report.snapshot.readiness?.nightsInWindow == 7)
+        let budget = try #require(report.energy)
+        let remaining = budget.morning - budget.awakeCost - budget.stressCost - budget.activityCost
+        #expect(remaining + budget.timing + budget.rest == report.snapshot.energy?.value)
+        let encoded = try JSONEncoder().encode(report)
+        #expect(try JSONDecoder().decode(WellnessReport.self, from: encoded) == report)
+        let payload = SyncPayload(deviceTimezone: "UTC", syncTimestamp: now.ISO8601Format(), samples: [], estimates: report.snapshot)
+        let text = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+        #expect(text.contains("pulsewire-wellness-v4"))
+        for key in ["intervals", "shortfallMinutes", "recentMS", "activityCost", "evidence"] {
+            #expect(!text.contains(key))
+        }
+    }
+}
+
+extension WellnessEstimatesTests {
+    @Test func onlySleepingReadingsCanChangeOvernightRecovery() throws {
+        var data = history()
+        for day in 0...14 {
+            let wake = now.addingTimeInterval(-Double(day * 86400 + 4 * 3600 + 600))
+            data.append(sample(.heartRateVariabilityRMSSD, 50, date: wake.addingTimeInterval(-7200)))
+            for offset in [600, 1200, 1800] {
+                data.append(sample(.heartRate, 55, date: wake.addingTimeInterval(-Double(offset))))
+            }
+        }
+        let baseline = calculate(data)
+        #expect(baseline.sleepingHeartRate == 55)
+        #expect(baseline.readiness != nil)
+        let afterWake = now.addingTimeInterval(-4 * 3600)
+        data.append(sample(.heartRateVariabilityRMSSD, 8, date: afterWake))
+        #expect(calculate(data).readiness == baseline.readiness)
+        #expect(calculate(data).energy == baseline.energy)
+    }
+
+    @Test func historicalActivityDoesNotBiasQuietHeartRateComparison() throws {
+        var data = history()
+        for day in 1...14 {
+            let start = now.addingTimeInterval(-Double(day * 86400 + 3 * 3600))
+            data.append(sample(.workouts, 60, date: start, duration: 3600))
+            for offset in 1...12 {
+                data.append(sample(.heartRate, 160, date: start.addingTimeInterval(Double(offset * 60))))
+                data.append(sample(.heartRateVariabilityRMSSD, 12, date: start.addingTimeInterval(Double(offset * 60))))
+            }
+        }
+        let evidence = try #require(WellnessCalculator.report(data, now: now, calendar: calendar).evidence)
+        #expect(evidence.typicalHeartRate == 65)
+        #expect(evidence.typicalMS == 45)
+    }
+
+    @Test func clockChangeAndMissingDaysDoNotCreateSleep() throws {
+        var local = calendar
+        local.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let end = try #require(local.date(from: DateComponents(year: 2026, month: 11, day: 6, hour: 12)))
+        let nights = (0...14).compactMap { offset -> SyncPayload.HealthSample? in
+            guard let day = local.date(byAdding: .day, value: -offset, to: end) else { return nil }
+            return sample(.sleepAnalysis, 3, date: local.startOfDay(for: day), duration: 8 * 3600)
+        }
+        #expect(WellnessCalculator.calculate(nights, now: end, calendar: local).sleepRegularity == 100)
+        let sparse = nights.enumerated().filter { $0.offset.isMultiple(of: 2) }.map(\.element)
+        #expect(WellnessCalculator.calculate(sparse, now: end, calendar: local).sleepRegularity == nil)
     }
 }

@@ -51,7 +51,7 @@ final class SyncManager {
     static let shared = SyncManager()
     var isSyncing = false
     var syncProgress = ""
-    var estimates: WellnessEstimates?
+    private(set) var report: WellnessReport?
     var syncHistory: [SyncLogEntry] = []
     private var syncRequested = false
     private var fetchStarted = false
@@ -71,8 +71,8 @@ final class SyncManager {
         self.estimatesFile = dir.appending(path: "estimates.json")
         self.diagnosticsFile = dir.appending(path: "diagnostics.json")
         if let data = try? Data(contentsOf: estimatesFile),
-           let cached = try? JSONDecoder().decode(WellnessEstimates.self, from: data) {
-            self.estimates = cached
+           let cached = try? JSONDecoder().decode(WellnessReport.self, from: data) {
+            self.report = cached
         }
         if let data = try? Data(contentsOf: diagnosticsFile),
            let cached = try? JSONDecoder().decode([SyncLogEntry].self, from: data) {
@@ -192,13 +192,8 @@ final class SyncManager {
             fetchStarted = true
 
             syncProgress = "Estimating stress and energy…"
-            let readings = try await HealthKitManager.shared.estimateReadings()
-            let sleepGoal = settings.sleepGoal
-            let snapshot = await Task.detached(priority: .utility) {
-                WellnessCalculator.calculate(readings: readings, sleepGoal: sleepGoal)
-            }.value
-            estimates = snapshot
-            saveEstimates(snapshot)
+            let selected = settings.enabledMetrics
+            let snapshot = try await calculateReport().snapshot
 
             if let endpoint, let store {
                 var bufferedSamples: [SyncPayload.HealthSample] = []
@@ -209,7 +204,7 @@ final class SyncManager {
 
                 func flush(includeEstimates: Bool) async throws {
                     guard !bufferedSamples.isEmpty || !bufferedDeleted.isEmpty || includeEstimates else { return }
-                    guard settings.endpoint == endpoint else { throw CancellationError() }
+                    guard settings.endpoint == endpoint, settings.enabledMetrics == selected else { throw CancellationError() }
                     let samplesToSend = bufferedSamples
                     let deletedToSend = bufferedDeleted
                     let enabledSnapshot = settings.enabledMetrics.sorted()
@@ -226,7 +221,8 @@ final class SyncManager {
                         )
                         return try JSONEncoder().encode(payload)
                     }.value
-                    let pendingMetrics = bufferedMetrics.isEmpty ? settings.enabledMetrics : bufferedMetrics
+                    guard settings.endpoint == endpoint, settings.enabledMetrics == selected else { throw CancellationError() }
+                    let pendingMetrics = includeEstimates ? selected : bufferedMetrics
                     let pending = SyncStore.Pending(
                         id: UUID(),
                         endpoint: endpoint,
@@ -298,7 +294,7 @@ final class SyncManager {
             }
 
             var slackError: (any Error)?
-            if settings.slackEnabled {
+            if settings.slackEnabled, settings.enabledMetrics == selected {
                 syncProgress = "Updating Slack…"
                 do { try await SlackSyncManager.shared.update(snapshot) }
                 catch { slackError = error }
@@ -358,8 +354,33 @@ final class SyncManager {
         }
     }
 
-    private func saveEstimates(_ snapshot: WellnessEstimates) {
-        writeProtected(snapshot, to: estimatesFile)
+    // The local action has no path to the delivery queue, credentials or Slack.
+    func refreshLocally() async throws {
+        guard !isSyncing else { return }
+        isSyncing = true
+        syncProgress = "Calculating on this iPhone…"
+        defer { isSyncing = false; syncProgress = "" }
+        _ = try await calculateReport()
+    }
+
+    private func calculateReport() async throws -> WellnessReport {
+        let selected = AppSettings.shared.enabledMetrics
+        guard !selected.isEmpty else { throw SyncError.noMetrics }
+        let readings = try await HealthKitManager.shared.estimateReadings()
+        let sleepGoal = AppSettings.shared.sleepGoal
+        let result = await Task.detached(priority: .utility) {
+            WellnessCalculator.report(readings: readings, sleepGoal: sleepGoal)
+        }.value
+        try Task.checkCancellation()
+        guard selected == AppSettings.shared.enabledMetrics else { throw CancellationError() }
+        report = result
+        writeProtected(result, to: estimatesFile)
+        return result
+    }
+
+    func clearReport() {
+        report = nil
+        try? FileManager.default.removeItem(at: estimatesFile)
     }
 
     private func persistDiagnostics() {
