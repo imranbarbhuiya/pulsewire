@@ -116,7 +116,13 @@ struct MetricsView: View {
                     .disabled(sync.isSyncing || health.isRequestingAuthorization)
                 }
             } footer: {
-                Text(settings.isConfigured ? "Your webhook receives the enabled metrics and their available history. Turning off a metric stops future collection." : "Stress uses resting HRV. Energy needs sleep and a recent heart reading. Activity helps distinguish exercise from stress.")
+                if settings.needsWebhookConsent {
+                    Text("Webhook uploads are paused. Review your selection in Settings → Custom Webhook to resume sharing.")
+                } else if settings.isConfigured {
+                    Text("Your webhook receives selected readings. Removing a metric stops sharing it. Adding any metric pauses uploads until you approve the new selection.")
+                } else {
+                    Text("Stress uses resting HRV. Energy needs sleep and a recent heart reading. Activity helps distinguish exercise from stress.")
+                }
             }
         }
         .navigationTitle("Health Metrics")

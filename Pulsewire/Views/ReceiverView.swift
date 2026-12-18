@@ -63,9 +63,9 @@ struct ReceiverView: View {
                 }
                 Section {
                     Button("Erase Uploaded History", role: .destructive) { pending = .eraseHistory }
-                        .disabled(AppSettings.shared.isConfigured || SyncManager.shared.isSyncing)
+                        .disabled(AppSettings.shared.hasSavedWebhook || SyncManager.shared.isSyncing)
                 } footer: {
-                    Text("First clear the webhook URL and token in Settings and save. Stop other uploaders too. Reconnecting can upload history again. Erasing leaves notes, assistant access and subscriptions intact.")
+                    Text("First choose Disconnect Webhook in Settings → Custom Webhook. Stop other uploaders too. Reconnecting can upload history again. Erasing leaves notes, assistant access and subscriptions intact.")
                 }
             }
         }
@@ -97,7 +97,7 @@ struct ReceiverView: View {
 
     private func perform(_ action: ReceiverManagement.Action? = nil) {
         guard !busy else { return }
-        if case .eraseHistory = action, AppSettings.shared.isConfigured || SyncManager.shared.isSyncing { return }
+        if case .eraseHistory = action, AppSettings.shared.hasSavedWebhook || SyncManager.shared.isSyncing { return }
         let manager = ReceiverManagement(setup: setup, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
         busy = true
         problem = nil

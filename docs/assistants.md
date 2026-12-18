@@ -3,7 +3,7 @@
 Pulsewire uses a single-user HTTPS receiver. You need a deployed receiver for remote assistants. You can use the rest of the iPhone app with no server.
 
 1. [Set up the receiver](#deploy-the-receiver) and sync your iPhone. Check which Health metrics you have enabled before the first upload.
-2. Open **Settings → Assistants & MCP**. Pulsewire derives the public `/api/mcp` address from your saved `/api/health` webhook. You can also enter the HTTPS origin here without changing sync settings. Addresses containing credentials, queries, fragments or custom paths are rejected.
+2. Open **Settings → Assistants & MCP**. Pulsewire derives the public `/api/mcp` address from your approved `/api/health` webhook. You can also enter the HTTPS origin here without changing sync settings. Addresses containing credentials, queries, fragments or custom paths are rejected.
 3. Tap **Check server & events**. This checks the resource address and event names in public OAuth metadata. It sends no Health data or tokens. Older receivers may omit the event list. A successful check only confirms discovery.
 4. Choose your assistant and follow the setup sheet.
    - **Grok Bot** and **Muse** give you a message to send in a private chat.
@@ -14,6 +14,8 @@ Pulsewire uses a single-user HTTPS receiver. You need a deployed receiver for re
 6. Ask the assistant to call `get_sync_status` and confirm the last upload time. Hosted accounts may restrict custom connectors or require admin approval.
 
 **Access granted.** An authorized client can read the entire retained upload history, read and write server notes and subscribe to enabled events. Metric filters narrow notifications only. The private iPhone journal stays on device. Do not share access with a team bot unless everyone who can use it should have this access.
+
+[Granular assistant access](assistant-permissions.md) is a proposal. Current connections have the full access described above.
 
 ## Deploy the receiver
 
@@ -27,7 +29,7 @@ Flow: Apple Watch → iPhone HealthKit → Pulsewire → Cloudflare Worker → S
    - `INGEST_TOKEN`, `MCP_TOKEN`, `CRON_SECRET`: **three different** random values of at least 32 characters (`openssl rand -hex 32` for each)
    - Optional Grokbot webhook credentials (`GROK_WEBHOOK_URL` + `GROK_WEBHOOK_TOKEN` or `GROK_WEBHOOK_SECRET`)
 3. No database setup or migration command is needed: `PulsewireHub` automatically initializes its embedded SQLite schema on first request.
-4. In Pulsewire Settings on iPhone, set the webhook URL to `https://<your-worker-host>/api/health` and save `INGEST_TOKEN` as its Keychain auth token. Changing the webhook URL automatically resets HealthKit anchors so your available Apple Health history uploads to the new Worker. Tap **Send Test Payload** to verify auth/parsing (stores nothing and sends no bot notification), then **Sync Now**.
+4. In **Settings → Custom Webhook** on iPhone, enter `https://<your-worker-host>/api/health` and the `INGEST_TOKEN` value as its auth token. Tap **Review Sharing**, check the destination and data, then **Allow Webhook Uploads**. Automatic sync can start as soon as you approve. Changing the address can resend history. **Send Test Payload** checks authentication and parsing without storing the fictional sample or sending notifications on this receiver. Tap **Sync Now** for a manual sync.
 
 The backend uses the official MCP SDK, Zod, and Cloudflare Durable Object SQLite storage. Health samples and credentials are never logged by application code. Responses disable caching. There is no public data endpoint. Protect your Cloudflare account and Worker secrets as stores of private health information.
 
@@ -39,7 +41,7 @@ Owner controls are optional. On the receiver, generate a fresh random secret (fo
 2. Tap **Load Connections**. Active OAuth clients appear with their registration IDs. Client names are self-reported. The delivery times show the latest successful and failed MCP event attempts since the receiver upgrade. These times remain after clearing subscriptions.
 3. **Revoke Access** invalidates a client’s access and refresh tokens, pending codes, linked subscriptions and queued retries. A fresh OAuth approval can reconnect it. A callback already sent cannot be recalled.
 4. **Clear All Subscriptions** removes all MCP event subscriptions and retries. This includes older subscriptions without an owner and those created with a shared token. Expired clients can leave subscriptions until their own expiry (at most 24 hours). Clearing subscriptions leaves OAuth access and separately configured notifications in place. Rotate `MCP_TOKEN` to end direct bearer access. Rotation alone does not revoke OAuth grants.
-5. To erase uploaded history, first stop other uploaders, then clear the webhook address and token in Settings and save. Re-enter the receiver origin in **Assistants & MCP** and open **Manage Receiver → Erase Uploaded History**. Confirm only after checking the host. This removes uploaded samples, deletion records, batches, scores, sync state and queued deliveries. It preserves receiver notes, OAuth grants, subscriptions and the two event activity timestamps. Reconnecting can upload data again, including a pending batch. Third-party copies and backups are outside these controls.
+5. To erase uploaded history, stop other uploaders and choose **Settings → Custom Webhook → Disconnect Webhook**. Re-enter the receiver origin in **Assistants & MCP** and open **Manage Receiver → Erase Uploaded History**. Confirm only after checking the host. This removes uploaded samples, deletion records, batches, scores, sync state and queued deliveries. It preserves receiver notes, OAuth grants, subscriptions and the two event activity timestamps. Reconnecting can upload history again. Third-party copies and backups are outside these controls.
 
 The owner endpoint accepts authenticated native requests only. Management requests use no saved upload credentials. Update the receiver before using the new controls. Older versions return 404.
 

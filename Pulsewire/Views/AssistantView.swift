@@ -54,7 +54,7 @@ struct AssistantView: View {
                 if let result { Text(result).font(.subheadline).foregroundStyle(.secondary) }
             } header: { Text("Pulsewire server") } footer: {
                 if server == nil {
-                    Text("Enter your receiver’s HTTPS origin or /api/mcp URL without credentials or query parameters. Save its /api/health webhook in Settings to sync this phone.")
+                    Text("Enter your receiver’s HTTPS origin or /api/mcp URL without credentials or query parameters. To sync this phone, review its /api/health address in Settings → Custom Webhook.")
                 } else {
                     Text("Setup uses only the public server address. Checking reads its OAuth metadata. Changing this address leaves your sync destination unchanged.")
                 }

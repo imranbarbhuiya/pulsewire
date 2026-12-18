@@ -60,11 +60,11 @@ final class SyncManager {
     private let storeFile: URL
     private let estimatesFile: URL
     private let diagnosticsFile: URL
-    private let token: @MainActor () throws -> String?
+    private let settings: AppSettings
 
     init(session: URLSession = .shared, storeFile: URL = URL.applicationSupportDirectory.appending(path: "Sync/state.json"),
-         token: @escaping @MainActor () throws -> String? = { try AppSettings.shared.authToken }) {
-        self.token = token
+         settings: AppSettings? = nil) {
+        self.settings = settings ?? .shared
         self.session = session
         self.storeFile = storeFile
         let dir = storeFile.deletingLastPathComponent()
@@ -108,7 +108,6 @@ final class SyncManager {
     }
 
     func handleObserverDelivery() async {
-        let settings = AppSettings.shared
         guard settings.canSync, !settings.enabledMetrics.isEmpty else { return }
         do {
             try await syncNow(trigger: .healthObserver)
@@ -161,10 +160,9 @@ final class SyncManager {
         isSyncing = true
         defer { isSyncing = false; syncProgress = "" }
         let startedAt = Date()
-        let settings = AppSettings.shared
         var count = 0
         do {
-            guard settings.canSync else { throw SyncError.notConfigured }
+            guard settings.canSync else { throw settings.needsWebhookConsent ? SyncError.webhookPaused : SyncError.notConfigured }
             guard !settings.enabledMetrics.isEmpty else { throw SyncError.noMetrics }
 
             let endpoint = settings.endpoint
@@ -175,12 +173,7 @@ final class SyncManager {
             if let endpoint {
                 let opened = try SyncStore(file: storeFile)
                 try opened.prepare(for: endpoint)
-                if let pending = opened.pending,
-                   pending.endpoint != endpoint || !pending.metrics.isSubset(of: settings.enabledMetrics) {
-                    try opened.discardPending()
-                }
-                if let pending = opened.pending {
-                    let payload = try JSONDecoder().decode(SyncPayload.self, from: pending.body)
+                if let payload = try opened.payloadForRetry(to: endpoint, selected: settings.enabledMetrics) {
                     count = payload.samples.count + payload.deletedSamples.count
                     syncProgress = "Sending queued data…"
                     try await deliverPending(opened)
@@ -198,7 +191,6 @@ final class SyncManager {
             if let endpoint, let store {
                 var bufferedSamples: [SyncPayload.HealthSample] = []
                 var bufferedDeleted: [SyncPayload.DeletedSample] = []
-                var bufferedMetrics: Set<String> = []
                 var bufferedAnchors: [String: Data] = [:]
                 var workingAnchors: [String: HKQueryAnchor] = [:]
 
@@ -222,11 +214,11 @@ final class SyncManager {
                         return try JSONEncoder().encode(payload)
                     }.value
                     guard settings.endpoint == endpoint, settings.enabledMetrics == selected else { throw CancellationError() }
-                    let pendingMetrics = includeEstimates ? selected : bufferedMetrics
                     let pending = SyncStore.Pending(
                         id: UUID(),
                         endpoint: endpoint,
-                        metrics: pendingMetrics,
+                        // Every batch names the complete selection in enabledMetrics.
+                        metrics: selected,
                         body: body,
                         anchors: bufferedAnchors
                     )
@@ -234,11 +226,10 @@ final class SyncManager {
                     try await deliverPending(store)
                     bufferedSamples.removeAll(keepingCapacity: true)
                     bufferedDeleted.removeAll(keepingCapacity: true)
-                    bufferedMetrics.removeAll(keepingCapacity: true)
                     bufferedAnchors.removeAll(keepingCapacity: true)
                 }
 
-                for metric in HealthKitManager.shared.enabledMetrics {
+                for metric in HealthMetric.allCases where selected.contains(metric.rawValue) {
                     let existingAnchor = try store.anchor(for: metric.rawValue)
                     let backfillStart = existingAnchor == nil ? HealthKitManager.initialBackfillStart(for: metric) : nil
                     var hasMore = true
@@ -262,7 +253,6 @@ final class SyncManager {
                         workingAnchors[metric.rawValue] = batch.anchor
 
                         if changes == 0 {
-                            bufferedMetrics.insert(metric.rawValue)
                             bufferedAnchors[metric.rawValue] = anchorData
                             hasMore = false
                             continue
@@ -277,7 +267,6 @@ final class SyncManager {
 
                         bufferedSamples.append(contentsOf: metricSamples)
                         bufferedDeleted.append(contentsOf: metricDeleted)
-                        bufferedMetrics.insert(metric.rawValue)
                         bufferedAnchors[metric.rawValue] = anchorData
                         count += changes
                         hasMore = changes >= 500
@@ -346,7 +335,8 @@ final class SyncManager {
     func deliverPending(_ store: SyncStore) async throws {
         guard let pending = store.pending else { return }
         do {
-            try await upload(body: pending.body, to: pending.endpoint, id: pending.id)
+            // A batch that is no longer approved stays queued, unsent, until it is approved again or replaced.
+            try await upload(body: pending.body, to: pending.endpoint, metrics: pending.metrics, id: pending.id)
             try store.acknowledge()
         } catch let error as SyncError {
             if case .server(let code) = error, [400, 409, 413].contains(code) {
@@ -366,15 +356,15 @@ final class SyncManager {
     }
 
     private func calculateReport() async throws -> WellnessReport {
-        let selected = AppSettings.shared.enabledMetrics
+        let selected = settings.enabledMetrics
         guard !selected.isEmpty else { throw SyncError.noMetrics }
         let readings = try await HealthKitManager.shared.estimateReadings()
-        let sleepGoal = AppSettings.shared.sleepGoal
+        let sleepGoal = settings.sleepGoal
         let result = await Task.detached(priority: .utility) {
             DailyHistory.report(readings: readings, now: .now, goal: sleepGoal)
         }.value
         try Task.checkCancellation()
-        guard selected == AppSettings.shared.enabledMetrics else { throw CancellationError() }
+        guard selected == settings.enabledMetrics else { throw CancellationError() }
         report = result
         writeProtected(result, to: estimatesFile)
         if self === Self.shared { SummarySharing.shared.publish(result) }
@@ -387,7 +377,6 @@ final class SyncManager {
     }
 
     func refreshIfNeeded(afterAccessReview: Bool = false) async {
-        let settings = AppSettings.shared
         guard settings.autoRefresh, !settings.canSync, !settings.enabledMetrics.isEmpty,
               !HealthKitManager.shared.isRequestingAuthorization, !isSyncing, activeSync == nil,
               afterAccessReview || Self.needsLocalRefresh(asOf: report?.history?.asOf, now: .now) else { return }
@@ -408,6 +397,14 @@ final class SyncManager {
         try? FileManager.default.removeItem(at: estimatesFile)
     }
 
+    /// Deletes queued uploads and delivery progress, e.g. after disconnecting a webhook.
+    /// A later connection starts again from the full history.
+    func discardOutbox() throws {
+        guard !isSyncing, activeSync == nil else { throw CancellationError() }
+        do { try FileManager.default.removeItem(at: storeFile) }
+        catch CocoaError.fileNoSuchFile { }
+    }
+
     private func persistDiagnostics() {
         writeProtected(syncHistory, to: diagnosticsFile)
     }
@@ -424,14 +421,17 @@ final class SyncManager {
         }
     }
 
-    private func upload(body: Data, to endpoint: URL, id: UUID) async throws {
+    private func upload(body: Data, to endpoint: URL, metrics: Set<String>, id: UUID) async throws {
+        // Checked in the same main-actor turn that starts the request, so a pause, disconnect or
+        // address change made before this point can't be raced. The token comes from the item bound to `endpoint`.
+        let token = try settings.authorizeUpload(to: endpoint, metrics: metrics)
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(id.uuidString, forHTTPHeaderField: "Idempotency-Key")
-        if let token = try token() {
+        if let token {
             request.setValue(token, forHTTPHeaderField: "X-Pulsewire-Token")
         }
         // Redirects must not forward health data or credentials to another endpoint.
@@ -441,11 +441,13 @@ final class SyncManager {
     }
 
     func sendTestPayload() async throws {
-        guard let endpoint = AppSettings.shared.endpoint else { throw SyncError.notConfigured }
+        guard let endpoint = settings.endpoint else {
+            throw settings.needsWebhookConsent ? SyncError.webhookPaused : SyncError.notConfigured
+        }
         let now = ISO8601DateFormatter().string(from: Date())
         let payload = SyncPayload(deviceTimezone: TimeZone.current.identifier, syncTimestamp: now,
             samples: [.init(type: "Steps", timestamp: now, endTimestamp: nil, value: 1234, unit: "count", metadata: ["test": "true"])])
-        try await upload(body: JSONEncoder().encode(payload), to: endpoint, id: UUID())
+        try await upload(body: JSONEncoder().encode(payload), to: endpoint, metrics: [], id: UUID())
     }
 }
 
@@ -457,12 +459,13 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 enum SyncError: LocalizedError {
-    case notConfigured, noMetrics, unavailable, invalidResponse
+    case notConfigured, webhookPaused, noMetrics, unavailable, invalidResponse
     case server(Int)
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured: "Connect Slack or enter an HTTPS webhook URL in Settings."
+        case .notConfigured: "Connect Slack or approve a custom webhook in Settings."
+        case .webhookPaused: "Webhook sharing is paused. Review the connection in Settings to resume."
         case .noMetrics: "Enable at least one metric to sync."
         case .unavailable: "Health data is unavailable. Unlock your iPhone and try again."
         case .invalidResponse: "The webhook returned an invalid response."

@@ -79,3 +79,36 @@ struct SyncStoreTests {
         #expect(try SyncStore(file: file).anchor(for: "Steps") == nil)
     }
 }
+
+extension SyncStoreTests {
+    @Test func retriesRequireEveryDisclosedMetricIncludingLegacySelectionMetadata() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let endpoint = try #require(URL(string: "https://receiver.example/health"))
+        let store = try SyncStore(file: file)
+        try store.prepare(for: endpoint)
+        let fixture = WellnessEstimatesTests()
+        let timestamp = fixture.now.ISO8601Format()
+        let sample = fixture.sample(.heartRate, 87)
+        let payloads: [SyncPayload] = [
+            .init(deviceTimezone: "UTC", syncTimestamp: timestamp, samples: [], enabledMetrics: ["Steps", "Heart Rate"]),
+            .init(deviceTimezone: "UTC", syncTimestamp: timestamp, samples: [sample]),
+            .init(deviceTimezone: "UTC", syncTimestamp: timestamp, samples: [], estimates: fixture.calculate(fixture.history())),
+            .init(deviceTimezone: "UTC", syncTimestamp: timestamp, samples: [], deletedSamples: [.init(id: UUID(), type: "Heart Rate")])
+        ]
+        for payload in payloads {
+            try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Steps"], body: JSONEncoder().encode(payload),
+                                    anchors: ["Steps": SyncStore.archive(HKQueryAnchor(fromValue: 3))]))
+            #expect(try store.payloadForRetry(to: endpoint, selected: ["Steps"]) == nil)
+            #expect(try SyncStore(file: file).pending == nil)
+            #expect(try store.anchor(for: "Steps") == nil)
+        }
+        let approved = SyncPayload(deviceTimezone: "UTC", syncTimestamp: timestamp, samples: [sample],
+                                   enabledMetrics: ["Steps", "Heart Rate"])
+        try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Heart Rate"],
+                                body: JSONEncoder().encode(approved), anchors: [:]))
+        #expect(try store.payloadForRetry(to: endpoint, selected: ["Heart Rate", "Steps"])?.samples.count == 1)
+        #expect(store.pending != nil)
+    }
+}

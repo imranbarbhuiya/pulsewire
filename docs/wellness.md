@@ -5,7 +5,7 @@
 1. Open **Today → Explore Sample Data** to try 60 days of fictional readings before granting Health access. The example uses the same calculations and never enters the local cache, journal or sync queue.
 2. Open **Settings → Health Metrics**. Choose individual metrics or tap **Select Sleep, Heart & Activity** when available. Tap **Review Health Access** to grant read-only access. Manage existing permissions in Health. iOS keeps these permissions private, so missing readings can also mean missing access.
 3. Tap **Refresh on This iPhone** on Today. Open a ring for details, inspect the stress and energy breakdown or tap a 15-minute block. **Settings → Data Coverage** shows the latest reading for each selected metric.
-4. Sharing is optional. With a destination configured, **Sync Now** replaces local refresh and enables background sync. **Sync Health Now** is also available in Shortcuts. A webhook receives readable history for *all selected metrics* as well as the original stress and energy snapshot. Review the selection before saving a connection.
+4. Sharing is optional. With an approved destination, **Sync Now** replaces local refresh and enables background sync. **Sync Health Now** is also available in Shortcuts. Slack shares only stress and energy estimates. A [custom webhook](sharing.md#webhook-sync-and-delivery) receives available history for all selected metrics and score summaries once you approve the destination and selection.
 
 ## Daily report
 

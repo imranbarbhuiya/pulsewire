@@ -18,6 +18,15 @@ struct WellnessTabs: View {
             Tab("Today", systemImage: "sun.max.fill", value: 0) {
                 NavigationStack {
                     List {
+                        if !demo && settings.needsWebhookConsent {
+                            Section {
+                                NavigationLink { WebhookView() } label: {
+                                    Label("Webhook uploads paused", systemImage: "pause.circle")
+                                }
+                            } footer: {
+                                Text("Review the destination and selected readings to allow uploads.")
+                            }
+                        }
                         if let report, let history = report.history {
                             today(report, history)
                         } else if let report {

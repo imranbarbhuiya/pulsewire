@@ -12,15 +12,19 @@ Reports are calculated on your iPhone. The optional daily recap uses Apple’s o
 
 Pulsewire caches the latest report, including about two months of trends. Refreshing replaces it. The journal keeps moods, notes and habits until you delete them. Report, journal and sync files use iOS file protection and are excluded from device backups. The journal is unavailable while the phone is locked. Sync files can be read after the first unlock so background uploads can finish.
 
-Settings store preferences, the webhook address and the last status Pulsewire published to Slack. Use a URL without secrets. Slack and webhook tokens use this device’s Keychain. Clearing a URL alone leaves its token saved. Clear the token field and save to remove it. A pending upload and progress markers can remain on the phone while disconnected. Sync Diagnostics retains up to 25 recent results until replaced or cleared.
+Settings store preferences, the webhook address and approval, and the last status Pulsewire published to Slack. Keep secrets out of URLs. Slack and webhook tokens use this device’s Keychain. Clear the Slack token and save to remove it. Disconnect Webhook removes the webhook address, token, queued uploads and upload progress. Sync Diagnostics retains up to 25 recent results until replaced or cleared.
 
 ## Optional sharing
 
 Widget & Watch sends today’s sleep, recovery, strain and refresh time to a shared widget file and your paired Watch. These can appear on the Lock Screen. Turn sharing off to clear the summary on the next widget refresh and Watch connection.
 
-Slack receives a status based on stress and energy when automatic updates are enabled. People who can see your Slack status may see these estimates. Disable updates and save in Settings. Remove an existing status in Slack and revoke the token there if needed.
+The only health information Pulsewire shares with Slack is your estimated stress and energy. With automatic updates enabled, Pulsewire checks your current status to preserve manual updates. It sends status text, a color emoji and an expiration time. It never sends raw readings to Slack. Anyone who can see your Slack status may see these estimates. Disable updates and save in Settings. Remove an existing status in Slack and revoke the token there if needed.
 
-A saved webhook can receive the available history of all selected readings, including values, dates, source and workout details, deletion identifiers, time zone and score summaries. Sync can run in the background. Remove the URL and save to stop uploads. Changing the destination can resend history. Disabling a metric stops future collection but does not erase earlier uploads.
+A custom webhook receives data only after you approve its HTTPS address and selected Health metrics in Settings → Custom Webhook. This is separate from granting Apple Health access. The first upload can include up to 30 days of heart rate, steps, exercise minutes and active energy, and up to 90 days of other selected metrics. Changing destinations or reconnecting can resend this history.
+
+Uploads can include values, units, times, sample and deletion IDs, sources, motion and workout details, time zone, selected categories and score summaries. Summaries may include stress, energy, readiness, sleep, heart trends, training load and vital signs. Updates can run in the background. Send Test Payload uses a fictional step count, the time and time zone.
+
+Adding a metric pauses uploads until you approve the new selection. Turning one off stops sharing it. Pause Uploads keeps your saved connection and pending uploads. Disconnect Webhook removes them. Neither can recall requests already sent or erase the recipient’s copies.
 
 ## Receivers and assistants
 
