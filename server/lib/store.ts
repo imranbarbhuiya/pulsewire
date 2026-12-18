@@ -11,8 +11,10 @@ export interface SqlDriver {
   transaction<T>(fn: () => T): T;
 }
 
-export function subscriptionId(url: string, types: string[], name: EventName) {
-  return createHash('sha256').update(JSON.stringify(['personal', url, name, [...new Set(types)].sort()])).digest('hex');
+// Unowned subscriptions keep their original ID; OAuth-owned ones hash their client in, so clients cannot collide.
+export function subscriptionId(url: string, types: string[], name: EventName, owner: string | null = null) {
+  const identity = ['personal', url, name, [...new Set(types)].sort()];
+  return createHash('sha256').update(JSON.stringify(owner === null ? identity : [...identity, owner])).digest('hex');
 }
 
 const eventSchema = z.object({
@@ -133,7 +135,15 @@ const SCHEMA_STATEMENTS = [
     access_expires_at_ms INTEGER NOT NULL,
     refresh_expires_at_ms INTEGER NOT NULL,
     created_at_ms INTEGER NOT NULL
-  )`
+  )`,
+  `CREATE INDEX IF NOT EXISTS oauth_tokens_client ON oauth_tokens (client_id)`,
+  `CREATE INDEX IF NOT EXISTS oauth_codes_client ON oauth_codes (client_id)`,
+  `CREATE TABLE IF NOT EXISTS event_activity (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_event_at_ms INTEGER,
+    last_failure_at_ms INTEGER
+  )`,
+  `INSERT INTO event_activity(id) VALUES (1) ON CONFLICT DO NOTHING`
 ];
 
 function median(values: number[]): number | null {
@@ -185,9 +195,15 @@ export class Store {
     for (const statement of SCHEMA_STATEMENTS) {
       this.sql.exec(statement);
     }
-    if (!this.sql.exec('PRAGMA table_info(subscriptions)').some(row => row['name'] === 'event_name')) {
+    const columns = this.sql.exec('PRAGMA table_info(subscriptions)').map(row => row['name']);
+    if (!columns.includes('event_name')) {
       this.sql.exec("ALTER TABLE subscriptions ADD COLUMN event_name TEXT NOT NULL DEFAULT 'health.updated'");
     }
+    // NULL marks subscriptions made with MCP_TOKEN or before ownership existed. Only MCP_TOKEN can manage them.
+    if (!columns.includes('owner_client_id')) {
+      this.sql.exec('ALTER TABLE subscriptions ADD COLUMN owner_client_id TEXT');
+    }
+    this.sql.exec('CREATE INDEX IF NOT EXISTS subscriptions_owner ON subscriptions (owner_client_id)');
   }
 
   async ingest(id: string, digest: string, body: Payload, grokEnabled: boolean, eventsEnabled = true) {
@@ -446,27 +462,29 @@ export class Store {
     };
   }
 
-  async subscribe(url: string, secret: string, types: string[], ttlMs: number, name: EventName = 'health.updated') {
+  async subscribe(url: string, secret: string, types: string[], ttlMs: number, name: EventName = 'health.updated', owner: string | null = null) {
     const normalized = [...new Set(types)].sort();
-    const id = subscriptionId(url, normalized, name);
+    const id = subscriptionId(url, normalized, name, owner);
     const now = Date.now();
     const expiresMs = now + ttlMs;
     return this.sql.transaction(() => {
       // An expired subscription may still have retries awaiting daily cleanup. Never replay them.
       this.sql.exec('DELETE FROM deliveries WHERE target = ? AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = ? AND expires_at_ms > ?)', id, id, now);
-      this.sql.exec(
-        'INSERT INTO subscriptions(id, url, secret, metrics, event_name, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?) '
-        + 'ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at_ms = excluded.expires_at_ms',
-        id, url, secret, JSON.stringify(normalized), name, expiresMs
+      const saved = this.sql.exec(
+        'INSERT INTO subscriptions(id, url, secret, metrics, event_name, expires_at_ms, owner_client_id) VALUES (?, ?, ?, ?, ?, ?, ?) '
+        + 'ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at_ms = excluded.expires_at_ms '
+        + 'WHERE subscriptions.owner_client_id IS excluded.owner_client_id RETURNING id',
+        id, url, secret, JSON.stringify(normalized), name, expiresMs, owner
       );
+      if (!saved.length) throw new Error('Subscription belongs to another client');
       return { id, refreshBefore: new Date(expiresMs).toISOString(), cursor: null, truncated: false };
     });
   }
 
-  async unsubscribe(url: string, types: string[], name: EventName = 'health.updated') {
-    const id = subscriptionId(url, types, name);
+  async unsubscribe(url: string, types: string[], name: EventName = 'health.updated', owner: string | null = null) {
+    const id = subscriptionId(url, types, name, owner);
     return this.sql.transaction(() => {
-      const removed = this.sql.exec('DELETE FROM subscriptions WHERE id = ? RETURNING id', id);
+      const removed = this.sql.exec('DELETE FROM subscriptions WHERE id = ? AND owner_client_id IS ? RETURNING id', id, owner);
       if (removed.length > 0) {
         this.sql.exec('DELETE FROM deliveries WHERE target = ?', id);
         return true;
@@ -575,6 +593,16 @@ export class Store {
     });
   }
 
+  // Earlier callbacks can yield to owner actions after the batch was claimed.
+  canDeliver(item: Delivery) {
+    return this.sql.exec(
+      `SELECT 1 FROM deliveries d LEFT JOIN subscriptions s ON s.id = d.target
+       WHERE d.event_id = ? AND d.target = ? AND d.lease = ? AND d.completed = 0
+       AND (d.target = 'grok' OR s.expires_at_ms > ?)`,
+      item.event_id, item.target, item.lease, Date.now()
+    ).length > 0;
+  }
+
   async finish(item: Delivery, status: number) {
     this.sql.transaction(() => {
       const nowMs = Date.now();
@@ -599,6 +627,12 @@ export class Store {
         item.lease
       );
       if (!updated.length) return;
+      if (item.target !== 'grok') {
+        this.sql.exec(
+          success ? 'UPDATE event_activity SET last_event_at_ms = ? WHERE id = 1' : 'UPDATE event_activity SET last_failure_at_ms = ? WHERE id = 1',
+          nowMs
+        );
+      }
       if (item.target === 'grok') {
         if (success) {
           this.sql.exec(
@@ -701,12 +735,70 @@ export class Store {
     );
   }
 
-  verifyOAuthAccessToken(accessHash: string): boolean {
+  /** Returns the owning client of a live access token, or null. */
+  oauthAccessClient(accessHash: string): string | null {
     const row = this.sql.exec(
-      'SELECT access_expires_at_ms FROM oauth_tokens WHERE access_hash = ?',
+      'SELECT client_id, access_expires_at_ms FROM oauth_tokens WHERE access_hash = ?',
       accessHash
     )[0];
-    return Boolean(row && Number(row['access_expires_at_ms']) > Date.now());
+    return row && Number(row['access_expires_at_ms']) > Date.now() ? String(row['client_id']) : null;
+  }
+
+  managementSummary(eventsEnabled: boolean, nowMs = Date.now()) {
+    const clients = this.sql.exec(
+      `SELECT c.client_id, c.client_name,
+         (SELECT COUNT(*) FROM subscriptions s WHERE s.owner_client_id = c.client_id AND s.expires_at_ms > ?) AS subscriptions
+       FROM oauth_clients c
+       WHERE EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id
+         AND (t.access_expires_at_ms > ? OR t.refresh_expires_at_ms > ?))
+       ORDER BY c.created_at_ms, c.client_id`,
+      nowMs, nowMs, nowMs
+    ).map(row => ({ id: String(row['client_id']), name: String(row['client_name']), subscriptions: Number(row['subscriptions']) }));
+    const subscriptions = Number(this.sql.exec('SELECT COUNT(*) AS c FROM subscriptions WHERE expires_at_ms > ?', nowMs)[0]?.['c'] ?? 0);
+    const activity = this.sql.exec('SELECT last_event_at_ms, last_failure_at_ms FROM event_activity WHERE id = 1')[0];
+    const time = (value: unknown) => value === null || value === undefined ? null : Number(value);
+    return {
+      clients,
+      subscriptions,
+      lastEventAt: time(activity?.['last_event_at_ms']),
+      lastFailureAt: time(activity?.['last_failure_at_ms']),
+      eventsEnabled
+    };
+  }
+
+  /** Revokes a client's tokens, unused codes, owned subscriptions and their retries. False when the client is unknown. */
+  revokeOAuthClient(clientId: string): boolean {
+    return this.sql.transaction(() => {
+      if (!this.sql.exec('SELECT 1 FROM oauth_clients WHERE client_id = ?', clientId).length) return false;
+      this.sql.exec('DELETE FROM oauth_tokens WHERE client_id = ?', clientId);
+      this.sql.exec('DELETE FROM oauth_codes WHERE client_id = ?', clientId);
+      this.sql.exec('DELETE FROM deliveries WHERE target IN (SELECT id FROM subscriptions WHERE owner_client_id = ?)', clientId);
+      this.sql.exec('DELETE FROM subscriptions WHERE owner_client_id = ?', clientId);
+      return true;
+    });
+  }
+
+  /** Removes every event subscription, owned or not, and every subscription retry. Grok deliveries are kept. */
+  clearSubscriptions() {
+    this.sql.transaction(() => {
+      this.sql.exec("DELETE FROM deliveries WHERE target <> 'grok'");
+      this.sql.exec('DELETE FROM subscriptions');
+    });
+  }
+
+  /**
+   * Deletes uploaded samples, tombstones, batches (scores, sync status, idempotency receipts), change events and
+   * every pending delivery. OAuth, context notes and subscriptions stay. AUTOINCREMENT keeps later revisions above
+   * any cursor a client already holds.
+   */
+  eraseHistory() {
+    this.sql.transaction(() => {
+      this.sql.exec('DELETE FROM deliveries');
+      this.sql.exec('DELETE FROM events');
+      this.sql.exec('DELETE FROM samples');
+      this.sql.exec('DELETE FROM batches');
+      this.sql.exec('UPDATE delivery_gate SET next_grok_at_ms = 0 WHERE id = 1');
+    });
   }
 
   rotateOAuthRefreshToken(oldRefreshHash: string, clientId: string, newAccessHash: string, newRefreshHash: string, accessTtlMs: number, refreshTtlMs: number): { scope: string } | null {

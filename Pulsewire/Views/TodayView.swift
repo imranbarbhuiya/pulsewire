@@ -106,7 +106,17 @@ struct WellnessTabs: View {
             VStack(alignment: .leading, spacing: 20) {
                 Image(systemName: "waveform.path.ecg").font(.largeTitle.weight(.semibold)).foregroundStyle(.indigo)
                 Text("Your day in context").font(.title2.bold())
-                Text("See how you recovered overnight, how hard you trained and when to wind down. Choose the readings you want to use.")
+                Label("Choose readings", systemImage: "1.circle")
+                    .font(.headline)
+                Text("Start with sleep, heart and activity. You can add more from Health Metrics at any time.")
+                    .foregroundStyle(.secondary)
+                Label("Review Health access", systemImage: "2.circle")
+                    .font(.headline)
+                Text("Allow the categories you want to use. Pulsewire has read-only access.")
+                    .foregroundStyle(.secondary)
+                Label("Build your first report", systemImage: "3.circle")
+                    .font(.headline)
+                Text("Existing readings count. Some scores need seven earlier days to learn your usual range.")
                     .foregroundStyle(.secondary)
                 if settings.enabledMetrics.isEmpty {
                     Button("Choose Metrics", action: configure).buttonStyle(.borderedProminent)
@@ -116,6 +126,7 @@ struct WellnessTabs: View {
                 }
             }
             .padding(.vertical, 10)
+            NavigationLink("Privacy Policy") { PrivacyPolicyView() }
         }
     }
 
@@ -124,6 +135,13 @@ struct WellnessTabs: View {
         let recovery = history.day(time)
         let strain = history.activity(time)?.strain
         let sleep = history.night(time)?.performance
+        if !demo && history.latest.isEmpty {
+            Section {
+                Text("No readings yet").font(.headline)
+                Text("Check that your selected categories have recent data in Apple Health. Review access, then refresh. Health keeps permission choices private.")
+                Button("Review Health Metrics", action: configure)
+            }
+        }
         Section {
             VStack(alignment: .leading, spacing: 18) {
                 let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 18)) : AnyLayout(HStackLayout(spacing: 12))

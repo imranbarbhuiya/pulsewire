@@ -20,6 +20,9 @@ struct SettingsView: View {
                 NavigationLink { MetricsView() } label: {
                     Label("Health Metrics", systemImage: "heart.text.square")
                 }
+                NavigationLink { PrivacyView() } label: {
+                    Label("Privacy & Data", systemImage: "hand.raised")
+                }
                 NavigationLink { AssistantView() } label: {
                     Label("Assistants & MCP", systemImage: "bubble.left.and.bubble.right")
                 }

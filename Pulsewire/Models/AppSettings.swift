@@ -14,6 +14,10 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(sleepGoal, forKey: "sleepGoal") }
     }
 
+    var autoRefresh: Bool {
+        didSet { UserDefaults.standard.set(autoRefresh, forKey: "autoRefresh") }
+    }
+
     var canSync: Bool { isConfigured || slackEnabled }
     var slackToken: String? { get throws { try KeychainHelper.shared.retrieve(key: "slackToken") } }
 
@@ -75,6 +79,7 @@ final class AppSettings {
     }
 
     private init() {
+        self.autoRefresh = UserDefaults.standard.object(forKey: "autoRefresh") as? Bool ?? true
         self.sleepGoal = UserDefaults.standard.object(forKey: "sleepGoal") as? Double ?? 8
         self.slackEnabled = UserDefaults.standard.bool(forKey: "slackEnabled")
         self.webhookURL = UserDefaults.standard.string(forKey: "webhookURL") ?? ""

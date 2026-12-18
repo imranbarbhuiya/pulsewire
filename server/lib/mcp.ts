@@ -1,18 +1,26 @@
 import { createHash } from 'node:crypto';
-import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, ProtocolError, type AuthInfo } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   changesQuery, dailySummaryQuery, filters, healthNotesQuery,
   historyQuery, logHealthNoteInput, metrics, subscription, subscriptionIdentity, eventName, wellnessTrendsQuery
 } from './contracts.js';
 import { callbackURL, encryptSecret, verifyCallback, type Config } from './delivery.js';
+import { STATIC_MCP_CLIENT } from './oauth.js';
 import { subscriptionId, type Store } from './store.js';
 
 // Reuse a recent successful challenge only for an identical subscription and signing key.
 const verified = new WeakMap<Store, Map<string, number>>();
 
+// Fail closed: every authenticated request carries authInfo, so a missing one is a wiring bug, not legacy access.
+function subscriptionOwner(authInfo: AuthInfo | undefined) {
+  if (!authInfo?.clientId) throw new Error('MCP request is missing authentication');
+  return authInfo.clientId === STATIC_MCP_CLIENT ? null : authInfo.clientId;
+}
+
 export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
-  return createMcpHandler(() => {
+  return createMcpHandler(({ authInfo }) => {
+    const owner = subscriptionOwner(authInfo);
     const server = new McpServer({ name: 'pulsewire', version: '1.0.0' });
     server.registerTool('get_latest_health', {
       description: 'Latest uploaded sample per selected metric, plus phone-calculated stress/energy estimates in sync.estimates. Empty metrics means all metrics. Check individual timestamps; these are measurements, not daily totals or validated stress/energy scores.',
@@ -128,7 +136,7 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
         try { url = callbackURL(input.delivery.url, config.EVENT_CALLBACK_ORIGINS.split(',').map(value => value.trim())); }
         catch { throw new ProtocolError(-32015, 'CallbackEndpointError', { reason: 'url_rejected' }); }
         const types = input.name === 'health.updated' ? input.arguments.metrics : [];
-        const id = subscriptionId(url, types, input.name);
+        const id = subscriptionId(url, types, input.name, owner);
         const key = createHash('sha256').update(id).update(input.delivery.secret).digest('hex');
         const cache = verified.get(store) ?? new Map<string, number>();
         if ((cache.get(key) ?? 0) <= Date.now()) {
@@ -138,14 +146,18 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
           cache.set(key, Date.now() + 5 * 60_000);
           verified.set(store, cache);
         }
+        // Callback verification awaits a remote service. The owner may revoke access while it runs.
+        if (owner !== null && (!authInfo || store.oauthAccessClient(createHash('sha256').update(authInfo.token).digest('hex')) !== owner)) {
+          throw new ProtocolError(-32001, 'Authorization expired. Reconnect the assistant.');
+        }
         const lifetime = Math.min(86_400_000, input.ttlMs ?? 86_400_000);
-        return store.subscribe(url, encryptSecret(input.delivery.secret, config.EVENT_SECRET_KEY), types, lifetime, input.name);
+        return store.subscribe(url, encryptSecret(input.delivery.secret, config.EVENT_SECRET_KEY), types, lifetime, input.name, owner);
       });
       server.server.setRequestHandler('events/unsubscribe', {
         params: subscriptionIdentity.and(z.object({ delivery: z.object({ url: z.url(), mode: z.literal('webhook').optional() }) }))
       }, async input => {
         const types = input.name === 'health.updated' ? input.arguments.metrics : [];
-        await store.unsubscribe(new URL(input.delivery.url).toString(), types, input.name);
+        await store.unsubscribe(new URL(input.delivery.url).toString(), types, input.name, owner);
         return {};
       });
     }

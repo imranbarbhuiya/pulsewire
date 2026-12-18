@@ -47,6 +47,9 @@ struct AssistantView: View {
                         if checking { ProgressView("Checking…") }
                         else { Label("Check server & events", systemImage: "network") }
                     }.disabled(checking)
+                    NavigationLink { ReceiverView(setup: server) } label: {
+                        Label("Manage Receiver", systemImage: "person.badge.key")
+                    }
                 }
                 if let result { Text(result).font(.subheadline).foregroundStyle(.secondary) }
             } header: { Text("Pulsewire server") } footer: {

@@ -59,10 +59,10 @@ function request(path: string, content: unknown, token = config.INGEST_TOKEN, id
     'content-type': 'application/json', 'x-pulsewire-token': token, 'idempotency-key': id
   }, body: JSON.stringify(content) });
 }
-function rpc(method: string, params: Record<string, unknown> = {}, modern = true) {
+function rpc(method: string, params: Record<string, unknown> = {}, modern = true, token = config.MCP_TOKEN) {
   return new Request(`${config.PUBLIC_URL}/api/mcp`, { method: 'POST', headers: {
     'content-type': 'application/json', accept: 'application/json, text/event-stream',
-    authorization: `Bearer ${config.MCP_TOKEN}`,
+    authorization: `Bearer ${token}`,
     ...(modern ? { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method,
       ...(method === 'tools/call' && typeof params.name === 'string' ? { 'mcp-name': params.name } : {}) } : {})
   }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params,
@@ -79,7 +79,7 @@ async function rpcBody(response: Response) {
 
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
-  db.exec('DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0;');
+  db.exec('DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0; UPDATE event_activity SET last_event_at_ms = NULL, last_failure_at_ms = NULL;');
 });
 after(async () => { await Promise.all(tasks); db.close(); });
 
@@ -867,4 +867,301 @@ test('existing health subscriptions survive schema migration without broadening 
   assert.equal(items.length, 1);
   assert.equal(items[0]?.target, existing.id);
   assert.equal(items[0]?.event.name, 'health.updated');
+});
+
+const MANAGEMENT_TOKEN = 'synthetic-manage-token-never-use-000';
+const manageConfig = configSchema.parse({ ...config, MANAGEMENT_TOKEN });
+function manageApp(send: typeof fetch = noNetwork) {
+  return createApp(store, manageConfig, task => { tasks.push(task); }, send);
+}
+function manage(content?: unknown, headers: Record<string, string> = {}) {
+  return new Request(`${config.PUBLIC_URL}/api/manage`, content === undefined
+    ? { headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}`, ...headers } }
+    : { method: 'POST', headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}`, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(content) });
+}
+const challengeOk: typeof fetch = async (_url, options) => Response.json({ challenge: JSON.parse(String(options?.body)).challenge });
+const assistantRedirect = 'https://assistant.example.invalid/oauth/callback';
+async function approveCode(handle: (request: Request) => Promise<Response>, clientId: string) {
+  const redirectUri = assistantRedirect;
+  const verifier = `synthetic-verifier-${randomUUID()}-${randomUUID()}`;
+  const approved = await handle(new Request(`${config.PUBLIC_URL}/oauth/authorize`, { method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri, code_challenge_method: 'S256', token: config.MCP_TOKEN,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url') }).toString() }));
+  const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
+  return () => new Request(`${config.PUBLIC_URL}/oauth/token`, { method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({
+      grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier }).toString() });
+}
+async function connectClient(handle: (request: Request) => Promise<Response>, name: string, exchange = true) {
+  const registered = await (await handle(new Request(`${config.PUBLIC_URL}/oauth/register`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: name, redirect_uris: [assistantRedirect] }) }))).json() as { client_id: string };
+  const tokenRequest = await approveCode(handle, registered.client_id);
+  if (!exchange) return { clientId: registered.client_id, access: '', refresh: '' };
+  const tokens = await (await handle(tokenRequest())).json() as { access_token: string; refresh_token: string };
+  return { clientId: registered.client_id, access: tokens.access_token, refresh: tokens.refresh_token };
+}
+function subscribeInput(url = 'https://callback.example.invalid/owned', metrics: string[] = []) {
+  return { name: 'health.updated', arguments: { metrics },
+    delivery: { mode: 'webhook', url, secret: config.GROK_WEBHOOK_SECRET! }, ttlMs: 60_000 };
+}
+
+test('management token is optional, at least 32 characters and never shared with another credential', () => {
+  assert.equal(configSchema.parse({ ...config, MANAGEMENT_TOKEN: '' }).MANAGEMENT_TOKEN, undefined);
+  assert.equal(config.MANAGEMENT_TOKEN, undefined);
+  assert.equal(configSchema.safeParse({ ...config, MANAGEMENT_TOKEN: 'short' }).success, false);
+  for (const reused of [config.INGEST_TOKEN, config.MCP_TOKEN, config.CRON_SECRET, config.EVENT_SECRET_KEY, config.GROK_WEBHOOK_SECRET]) {
+    assert.equal(configSchema.safeParse({ ...config, MANAGEMENT_TOKEN: reused }).success, false);
+  }
+  const botToken = 'synthetic-grok-bot-token-never-use-00';
+  assert.equal(configSchema.safeParse({ ...config, GROK_WEBHOOK_SECRET: undefined, GROK_WEBHOOK_TOKEN: botToken,
+    MANAGEMENT_TOKEN: botToken }).success, false);
+});
+
+test('management endpoint accepts only the management bearer from non-browser same-origin requests', async () => {
+  const off = await app()(manage());
+  assert.equal(off.status, 404);
+  assert.equal(off.headers.get('cache-control'), 'no-store');
+  const handle = manageApp();
+  const client = await connectClient(handle, 'Synthetic Assistant');
+  const rejected = [
+    manage(undefined, { authorization: '' }),
+    manage(undefined, { authorization: `Bearer ${MANAGEMENT_TOKEN}x` }),
+    manage(undefined, { authorization: MANAGEMENT_TOKEN }),
+    manage(undefined, { authorization: `Basic ${MANAGEMENT_TOKEN}` }),
+    ...[config.INGEST_TOKEN, config.MCP_TOKEN, config.CRON_SECRET, client.access, client.refresh]
+      .map(token => manage(undefined, { authorization: `Bearer ${token}` })),
+    new Request(`${config.PUBLIC_URL}/api/manage`, { headers: { 'x-pulsewire-token': MANAGEMENT_TOKEN } })
+  ];
+  for (const item of rejected) {
+    const response = await handle(item);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  const browserHeaders: Record<string, string>[] = [{ origin: config.PUBLIC_URL }, { 'sec-fetch-site': 'same-origin' }, { 'sec-fetch-mode': 'cors' }];
+  for (const headers of browserHeaders) {
+    assert.equal((await handle(manage(undefined, headers))).status, 403);
+    assert.equal((await handle(manage({ action: 'clearSubscriptions' }, headers))).status, 403);
+  }
+  assert.equal((await handle(manage(undefined, { origin: 'https://evil.example.invalid' }))).status, 403);
+  assert.equal((await handle(new Request('https://other.example.invalid/api/manage', {
+    headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}` } }))).status, 403);
+  const preflight = await handle(new Request(`${config.PUBLIC_URL}/api/manage`, { method: 'OPTIONS',
+    headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}` } }));
+  assert.equal(preflight.status, 405);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+  assert.equal((await handle(rpc('tools/list', {}, true, MANAGEMENT_TOKEN))).status, 401);
+  const ok = await handle(manage());
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('cache-control'), 'no-store');
+});
+
+test('management actions validate their JSON body strictly', async () => {
+  const handle = manageApp();
+  for (const content of [{}, { action: 'unknown' }, { action: 'eraseHistory' }, { action: 'eraseHistory', confirm: 'erase' },
+    { action: 'eraseHistory', confirm: true }, { action: 'clearSubscriptions', extra: 1 }, { action: 'revoke' },
+    { action: 'revoke', clientId: 'not-a-client' }, { action: 'revoke', clientId: `pw_${'a'.repeat(32)}`, all: true }, []]) {
+    const response = await handle(manage(content));
+    assert.equal(response.status, 400, JSON.stringify(content));
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  const notJson = new Request(`${config.PUBLIC_URL}/api/manage`, { method: 'POST',
+    headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}`, 'content-type': 'text/plain' }, body: '{"action":"clearSubscriptions"}' });
+  assert.equal((await handle(notJson)).status, 415);
+  assert.equal((await handle(manage({ action: 'clearSubscriptions', padding: 'x'.repeat(5000) }))).status, 413);
+  assert.equal((await handle(new Request(`${config.PUBLIC_URL}/api/manage`, { method: 'DELETE',
+    headers: { authorization: `Bearer ${MANAGEMENT_TOKEN}` } }))).status, 405);
+  const unknown = await handle(manage({ action: 'revoke', clientId: `pw_${'a'.repeat(32)}` }));
+  assert.equal(unknown.status, 404);
+});
+
+test('management summary lists active authorized clients and subscription totals without health data or credentials', async () => {
+  const handle = manageApp(challengeOk);
+  assert.deepEqual(await (await handle(manage())).json(),
+    { clients: [], subscriptions: 0, lastEventAt: null, lastFailureAt: null, eventsEnabled: true });
+  const active = await connectClient(handle, 'Synthetic Assistant');
+  const expired = await connectClient(handle, 'Expired Assistant');
+  await connectClient(handle, 'Pending Assistant', false);
+  driver.exec('UPDATE oauth_tokens SET access_expires_at_ms = 0, refresh_expires_at_ms = 0 WHERE client_id = ?', expired.clientId);
+  assert.ok((await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, active.access)))).result.id);
+  assert.ok((await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, config.MCP_TOKEN)))).result.id);
+  await store.subscribe('https://callback.example.invalid/stale', 'encrypted-synthetic', [], 60_000, 'health.updated', active.clientId);
+  driver.exec("UPDATE subscriptions SET expires_at_ms = 0 WHERE url = 'https://callback.example.invalid/stale'");
+  await ingest(body(), randomUUID(), false);
+  const before = Date.now();
+  let status = 204;
+  await dispatch(store, config, async () => new Response(null, { status }));
+  const delivered = await (await handle(manage())).json() as Record<string, unknown>;
+  assert.ok(Number(delivered.lastEventAt) >= before);
+  assert.equal(delivered.lastFailureAt, null);
+  status = 500;
+  await ingest(body(), randomUUID(), false);
+  await dispatch(store, config, async () => new Response(null, { status }));
+
+  const response = await handle(manage());
+  const text = await response.text();
+  for (const secret of ['callback.example.invalid', 'whsec_', 'pwat_', 'pwrt_', config.MCP_TOKEN, 'Steps', 'redirect']) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+  const summary = JSON.parse(text);
+  assert.deepEqual(Object.keys(summary).sort(), ['clients', 'eventsEnabled', 'lastEventAt', 'lastFailureAt', 'subscriptions']);
+  assert.deepEqual(summary.clients, [{ id: active.clientId, name: 'Synthetic Assistant', subscriptions: 1 }]);
+  assert.equal(summary.subscriptions, 2);
+  assert.equal(summary.lastEventAt, delivered.lastEventAt);
+  assert.ok(summary.lastFailureAt >= before);
+  const disabled = createApp(store, { ...manageConfig, MCP_EVENTS_ENABLED: 'false' }, () => {}, noNetwork);
+  assert.equal(((await (await disabled(manage())).json()) as { eventsEnabled: boolean }).eventsEnabled, false);
+});
+
+test('event subscriptions are isolated per OAuth client and from MCP_TOKEN legacy subscriptions', async () => {
+  const handle = manageApp(challengeOk);
+  const first = await connectClient(handle, 'First Assistant');
+  const second = await connectClient(handle, 'Second Assistant');
+  const input = subscribeInput('https://callback.example.invalid/shared', ['Steps']);
+  const ids = [];
+  for (const token of [first.access, second.access, config.MCP_TOKEN]) {
+    ids.push((await rpcBody(await handle(rpc('events/subscribe', input, true, token)))).result.id);
+  }
+  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids[2], (await store.subscribe(input.delivery.url, 'encrypted-synthetic', ['Steps'], 60_000)).id);
+  assert.equal((await rpcBody(await handle(rpc('events/subscribe', input, false, first.access)))).result.id, ids[0]);
+  const owners = () => driver.exec('SELECT owner_client_id FROM subscriptions ORDER BY owner_client_id IS NOT NULL, owner_client_id')
+    .map(row => row['owner_client_id']);
+  assert.deepEqual(owners(), [null, ...[first.clientId, second.clientId].sort()]);
+  const unsubscribe = { ...input, delivery: { url: input.delivery.url } };
+  await rpcBody(await handle(rpc('events/unsubscribe', unsubscribe, true, second.access)));
+  await rpcBody(await handle(rpc('events/unsubscribe', unsubscribe, false, second.access)));
+  assert.equal(await store.unsubscribe(input.delivery.url, ['Steps'], 'health.updated', null), true);
+  assert.deepEqual(owners(), [first.clientId]);
+  assert.equal(await store.unsubscribe(input.delivery.url, ['Steps'], 'health.updated', second.clientId), false);
+  driver.exec('UPDATE subscriptions SET owner_client_id = ? WHERE owner_client_id = ?', second.clientId, first.clientId);
+  await assert.rejects(store.subscribe(input.delivery.url, 'encrypted-synthetic', ['Steps'], 60_000, 'health.updated', first.clientId));
+  assert.equal(await store.unsubscribe(input.delivery.url, ['Steps'], 'health.updated', first.clientId), false);
+});
+
+test('revocation stops later deliveries in a batch already claimed by the worker', async () => {
+  const handle = manageApp(challengeOk);
+  const client = await connectClient(handle, 'Disconnecting Assistant');
+  await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, client.access)));
+  await ingest(body(), randomUUID(), false);
+  await ingest(body(), randomUUID(), false);
+  assert.equal(driver.exec('SELECT * FROM deliveries').length, 2);
+  let sent = 0;
+  const attempts = await dispatch(store, config, async () => {
+    sent++;
+    store.revokeOAuthClient(client.clientId);
+    return new Response(null, { status: 204 });
+  });
+  assert.equal(sent, 1);
+  assert.equal(attempts, 1);
+});
+
+test('revocation during callback verification cannot restore a subscription', async () => {
+  const client = await connectClient(manageApp(), 'Pending Assistant');
+  const handle = manageApp(async (url, options) => {
+    store.revokeOAuthClient(client.clientId);
+    return challengeOk(url, options);
+  });
+  const response = await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, client.access)));
+  assert.equal(response.error.code, -32001);
+  assert.equal(store.managementSummary(true).subscriptions, 0);
+});
+
+test('revoking a client removes its tokens, codes, owned subscriptions and retries only', async () => {
+  const handle = manageApp(challengeOk);
+  const revoked = await connectClient(handle, 'Revoked Assistant');
+  const pendingCode = await approveCode(handle, revoked.clientId);
+  const kept = await connectClient(handle, 'Kept Assistant');
+  for (const token of [revoked.access, kept.access, config.MCP_TOKEN]) {
+    await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, token)));
+  }
+  await ingest(body(), randomUUID(), false);
+  assert.equal(driver.exec("SELECT * FROM deliveries WHERE target <> 'grok'").length, 3);
+
+  const response = await handle(manage({ action: 'revoke', clientId: revoked.clientId }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal((await handle(rpc('tools/list', {}, true, revoked.access))).status, 401);
+  const refresh = await handle(new Request(`${config.PUBLIC_URL}/oauth/token`, { method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: revoked.refresh, client_id: revoked.clientId }).toString() }));
+  assert.equal(refresh.status, 400);
+  assert.equal(driver.exec('SELECT * FROM oauth_codes').length, 0);
+  assert.equal((await handle(pendingCode())).status, 400);
+  assert.deepEqual(driver.exec('SELECT owner_client_id FROM subscriptions ORDER BY owner_client_id IS NULL').map(row => row['owner_client_id']),
+    [kept.clientId, null]);
+  assert.equal(driver.exec("SELECT * FROM deliveries WHERE target <> 'grok'").length, 2);
+  assert.equal(driver.exec('SELECT * FROM oauth_clients WHERE client_id = ?', revoked.clientId).length, 1);
+  assert.equal((await rpcBody(await handle(rpc('tools/list', {}, true, kept.access)))).result.tools.length, 8);
+  const summary = await (await handle(manage())).json() as { clients: { id: string }[]; subscriptions: number };
+  assert.deepEqual(summary.clients.map(client => client.id), [kept.clientId]);
+  assert.equal(summary.subscriptions, 2);
+  assert.deepEqual(await (await handle(manage({ action: 'revoke', clientId: revoked.clientId }))).json(), { ok: true });
+});
+
+test('clearing subscriptions removes owned and legacy subscriptions with their retries but keeps Grok and OAuth', async () => {
+  const handle = manageApp(challengeOk);
+  const client = await connectClient(handle, 'Synthetic Assistant');
+  await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, client.access)));
+  await store.subscribe('https://callback.example.invalid/legacy', 'encrypted-synthetic', [], 60_000);
+  await ingest();
+  driver.exec("INSERT INTO deliveries(event_id, target, next_attempt_ms) SELECT id, 'orphan-subscription', 0 FROM events");
+  const response = await handle(manage({ action: 'clearSubscriptions' }));
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(driver.exec('SELECT * FROM subscriptions').length, 0);
+  assert.deepEqual(driver.exec('SELECT target FROM deliveries').map(row => row['target']), ['grok']);
+  assert.equal((await rpcBody(await handle(rpc('tools/list', {}, true, client.access)))).result.tools.length, 8);
+  assert.equal((await (await handle(manage())).json() as { subscriptions: number }).subscriptions, 0);
+});
+
+test('erasing history deletes health data, change records, deliveries and sync state but keeps OAuth, notes and subscriptions', async () => {
+  const handle = manageApp(challengeOk);
+  const client = await connectClient(handle, 'Synthetic Assistant');
+  await rpcBody(await handle(rpc('events/subscribe', subscribeInput(), true, client.access)));
+  await store.logNote({ tags: ['travel'], note: 'Synthetic note' });
+  const now = new Date();
+  const kept = body();
+  await ingest(payload.parse({ ...kept, estimates: { algorithm: 'pulsewire-wellness-v4', calculatedAt: now.toISOString(),
+    state: 'calibrating', baselineDays: 3, context: [], inputMetrics: ['Steps'] } }));
+  await ingest(payload.parse({ ...body(), samples: [], deletedSamples: [{ id: randomUUID(), type: 'Heart Rate' }] }));
+  const cursor = (await store.changes({ metrics: [], limit: 100 })).cursor;
+  assert.ok(cursor);
+  assert.equal(driver.exec('SELECT * FROM deliveries').length > 0, true);
+
+  const response = await handle(manage({ action: 'eraseHistory', confirm: 'ERASE' }));
+  assert.deepEqual(await response.json(), { ok: true });
+  for (const table of ['samples', 'batches', 'events', 'deliveries']) {
+    assert.equal(driver.exec(`SELECT * FROM ${table}`).length, 0, table);
+  }
+  const status = await store.status();
+  assert.equal(status.lastReceivedAt, null);
+  assert.equal(status.enabledMetrics, null);
+  assert.equal(status.estimates, null);
+  assert.equal(status.sampleCount, 0);
+  assert.equal((await store.wellnessTrends({ days: 60 })).days.length, 0);
+  assert.equal((await store.changes({ metrics: [], limit: 100 })).samples.length, 0);
+  assert.equal((await store.getNotes({ tags: [], limit: 50 })).length, 1);
+  assert.equal(driver.exec('SELECT * FROM subscriptions').length, 1);
+  assert.equal((await rpcBody(await handle(rpc('tools/list', {}, true, client.access)))).result.tools.length, 8);
+
+  const fresh = body('Heart Rate');
+  await ingest(fresh);
+  const after = await store.changes({ metrics: [], limit: 100, cursor });
+  assert.deepEqual(after.samples.map(item => item.id), [fresh.samples[0]!.id]);
+  assert.equal(driver.exec("SELECT * FROM deliveries WHERE target <> 'grok'").length, 1);
+});
+
+test('subscription ownership and event activity migrate onto existing databases as unowned legacy rows', async () => {
+  const url = 'https://callback.example.invalid/migration-owner';
+  const legacy = await store.subscribe(url, 'secret', [], 60_000);
+  db.exec('DROP INDEX subscriptions_owner; ALTER TABLE subscriptions DROP COLUMN owner_client_id; DROP TABLE event_activity');
+  store.init();
+  store.init();
+  assert.equal(driver.exec('SELECT owner_client_id FROM subscriptions WHERE id = ?', legacy.id)[0]?.['owner_client_id'], null);
+  assert.equal((await store.subscribe(url, 'secret', [], 60_000)).id, legacy.id);
+  assert.equal(driver.exec('SELECT * FROM subscriptions').length, 1);
+  assert.deepEqual(store.managementSummary(true), { clients: [], subscriptions: 1, lastEventAt: null, lastFailureAt: null, eventsEnabled: true });
+  await ingest(body(), randomUUID(), false);
+  assert.deepEqual((await store.claim()).map(item => item.target), [legacy.id]);
 });

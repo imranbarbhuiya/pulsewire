@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { payload } from './contracts.js';
 import { dispatch, limitedText, matchesSecret, type Config } from './delivery.js';
+import { handleManage } from './manage.js';
 import { mcpHandler } from './mcp.js';
 import { handleOAuth, verifyMcpBearer } from './oauth.js';
 import type { Store } from './store.js';
@@ -40,8 +41,11 @@ export function createApp(store: Store, config: Config, defer: (task: Promise<un
               if (!result.conflict) defer(dispatch(store, config, send));
             }
           }
+        } else if (url.pathname === '/api/manage') {
+          response = await handleManage(request, store, config);
         } else if (url.pathname === '/api/mcp') {
-          if (!verifyMcpBearer(request.headers.get('authorization'), store, config)) {
+          const authInfo = verifyMcpBearer(request.headers.get('authorization'), store, config);
+          if (!authInfo) {
             response = Response.json(
               { error: 'Unauthorized' },
               {
@@ -51,7 +55,7 @@ export function createApp(store: Store, config: Config, defer: (task: Promise<un
                 }
               }
             );
-          } else response = await mcp.fetch(request);
+          } else response = await mcp.fetch(request, { authInfo });
         } else if (url.pathname === '/api/dispatch') {
           if (!matchesSecret(request.headers.get('authorization'), `Bearer ${config.CRON_SECRET}`)) {
             response = Response.json({ error: 'Unauthorized' }, { status: 401 });

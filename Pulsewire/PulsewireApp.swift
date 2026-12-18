@@ -136,8 +136,11 @@ struct PulsewireApp: App {
                     case .active:
                         Task {
                             await HealthKitManager.shared.updateObservers()
-                            if AppSettings.shared.canSync && !AppSettings.shared.enabledMetrics.isEmpty {
+                            guard scenePhase == .active, !AppSettings.shared.enabledMetrics.isEmpty else { return }
+                            if AppSettings.shared.canSync {
                                 try? await SyncManager.shared.syncNow(trigger: .foreground)
+                            } else {
+                                await SyncManager.shared.refreshIfNeeded()
                             }
                         }
                     case .background:

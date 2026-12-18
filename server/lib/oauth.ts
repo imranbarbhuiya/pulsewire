@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { AuthInfo } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { eventName } from './contracts.js';
 import { limitedText, matchesSecret, type Config } from './delivery.js';
@@ -125,12 +126,16 @@ function corsHeaders(request: Request): Record<string, string> {
   };
 }
 
-export function verifyMcpBearer(authHeader: string | null, store: Store, config: Config): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+/** Identifies the static MCP_TOKEN holder, which owns unowned (legacy) subscriptions. */
+export const STATIC_MCP_CLIENT = 'pulsewire:mcp-token';
+
+export function verifyMcpBearer(authHeader: string | null, store: Store, config: Config): AuthInfo | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const presented = authHeader.slice(7).trim();
-  if (!presented) return false;
-  if (matchesSecret(presented, config.MCP_TOKEN)) return true;
-  return store.verifyOAuthAccessToken(sha256Hex(presented));
+  if (!presented) return null;
+  if (matchesSecret(presented, config.MCP_TOKEN)) return { token: presented, clientId: STATIC_MCP_CLIENT, scopes: ['mcp'] };
+  const clientId = store.oauthAccessClient(sha256Hex(presented));
+  return clientId ? { token: presented, clientId, scopes: ['mcp'] } : null;
 }
 
 export async function handleOAuth(request: Request, url: URL, store: Store, config: Config): Promise<Response | null> {

@@ -31,6 +31,18 @@ Flow: Apple Watch → iPhone HealthKit → Pulsewire → Cloudflare Worker → S
 
 The backend uses the official MCP SDK, Zod, and Cloudflare Durable Object SQLite storage. Health samples and credentials are never logged by application code. Responses disable caching. There is no public data endpoint. Protect your Cloudflare account and Worker secrets as stores of private health information.
 
+## Manage access and erase uploads
+
+Owner controls are optional. On the receiver, generate a fresh random secret (for example, `openssl rand -hex 32`) and save it as `MANAGEMENT_TOKEN` in Worker secrets. It must be at least 32 characters and different from all other secrets. Leaving it unset disables `/api/manage`. Never give this token to an assistant.
+
+1. Open **Settings → Assistants & MCP** and enter your receiver’s HTTPS origin. Choose **Manage Receiver** and verify the displayed origin before entering the management token. It stays in memory until you leave the screen or background the app.
+2. Tap **Load Connections**. Active OAuth clients appear with their registration IDs. Client names are self-reported. The delivery times show the latest successful and failed MCP event attempts since the receiver upgrade. These times remain after clearing subscriptions.
+3. **Revoke Access** invalidates a client’s access and refresh tokens, pending codes, linked subscriptions and queued retries. A fresh OAuth approval can reconnect it. A callback already sent cannot be recalled.
+4. **Clear All Subscriptions** removes all MCP event subscriptions and retries. This includes older subscriptions without an owner and those created with a shared token. Expired clients can leave subscriptions until their own expiry (at most 24 hours). Clearing subscriptions leaves OAuth access and separately configured notifications in place. Rotate `MCP_TOKEN` to end direct bearer access. Rotation alone does not revoke OAuth grants.
+5. To erase uploaded history, first stop other uploaders, then clear the webhook address and token in Settings and save. Re-enter the receiver origin in **Assistants & MCP** and open **Manage Receiver → Erase Uploaded History**. Confirm only after checking the host. This removes uploaded samples, deletion records, batches, scores, sync state and queued deliveries. It preserves receiver notes, OAuth grants, subscriptions and the two event activity timestamps. Reconnecting can upload data again, including a pending batch. Third-party copies and backups are outside these controls.
+
+The owner endpoint accepts authenticated native requests only. Management requests use no saved upload credentials. Update the receiver before using the new controls. Older versions return 404.
+
 ## Tools and routines
 
 | MCP tool | Returns |

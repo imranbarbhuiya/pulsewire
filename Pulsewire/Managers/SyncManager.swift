@@ -381,6 +381,27 @@ final class SyncManager {
         return result
     }
 
+    static func needsLocalRefresh(asOf: Date?, now: Date, calendar: Calendar = .current) -> Bool {
+        guard let asOf else { return true }
+        return !calendar.isDate(asOf, inSameDayAs: now) || now < asOf || now.timeIntervalSince(asOf) >= 900
+    }
+
+    func refreshIfNeeded(afterAccessReview: Bool = false) async {
+        let settings = AppSettings.shared
+        guard settings.autoRefresh, !settings.canSync, !settings.enabledMetrics.isEmpty,
+              !HealthKitManager.shared.isRequestingAuthorization, !isSyncing, activeSync == nil,
+              afterAccessReview || Self.needsLocalRefresh(asOf: report?.history?.asOf, now: .now) else { return }
+        try? await refreshLocally()
+    }
+
+    func eraseCachedReport() throws {
+        guard !isSyncing, activeSync == nil else { throw CancellationError() }
+        do { try FileManager.default.removeItem(at: estimatesFile) }
+        catch CocoaError.fileNoSuchFile { }
+        report = nil
+        if self === Self.shared { SummarySharing.shared.publish(nil) }
+    }
+
     func clearReport() {
         report = nil
         if self === Self.shared { SummarySharing.shared.publish(nil) }

@@ -71,13 +71,16 @@ struct MetricsView: View {
             }
             Section {
                 if !settings.canSync && !WellnessCalculator.coreMetrics.isSubset(of: settings.enabledMetrics) {
-                    Button("Select Stress & Energy Metrics", systemImage: "waveform.path.ecg") {
+                    Button("Select Sleep, Heart & Activity", systemImage: "waveform.path.ecg") {
                         settings.enabledMetrics.formUnion(WellnessCalculator.coreMetrics)
                     }
                     .disabled(sync.isSyncing || health.isRequestingAuthorization)
                 }
                 Button {
-                    Task { await health.requestAuthorization() }
+                    Task {
+                        await health.requestAuthorization()
+                        await sync.refreshIfNeeded(afterAccessReview: true)
+                    }
                 } label: {
                     Label(health.isRequestingAuthorization ? "Requesting Access…" : "Review Health Access", systemImage: "heart.text.square")
                 }
@@ -85,7 +88,10 @@ struct MetricsView: View {
                 if settings.enabledMetrics.count < HealthMetric.allCases.count {
                     Button {
                         settings.enabledMetrics.formUnion(HealthMetric.allCases.map(\.rawValue))
-                        Task { await health.requestAuthorization() }
+                        Task {
+                            await health.requestAuthorization()
+                            await sync.refreshIfNeeded(afterAccessReview: true)
+                        }
                     } label: {
                         Label("Enable All Metrics", systemImage: "checkmark.circle")
                     }

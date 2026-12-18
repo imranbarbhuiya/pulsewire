@@ -55,6 +55,8 @@ struct WellnessSections: View {
                 if let readiness = snapshot.readiness {
                     LabeledContent("Readiness at refresh", value: "\(readiness.score)/100")
                     LabeledContent("Weekly HRV", value: readiness.status.capitalized)
+                    Text("Recovery focuses on last night. Readiness needs more history and compares your recent week with earlier nights. The two scores can differ.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let sri = snapshot.sleepRegularity {
                     LabeledContent("Sleep regularity", value: "\(Int(sri.rounded()))/100")

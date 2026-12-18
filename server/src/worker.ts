@@ -16,6 +16,7 @@ export interface Env {
   MCP_EVENTS_ENABLED?: string;
   EVENT_CALLBACK_ORIGINS?: string;
   EVENT_SECRET_KEY?: string;
+  MANAGEMENT_TOKEN?: string;
 }
 
 export class PulsewireHub extends DurableObject<Env> {

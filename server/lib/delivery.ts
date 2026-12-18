@@ -13,11 +13,16 @@ export const configSchema = z.object({
   GROK_MIN_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
   MCP_EVENTS_ENABLED: z.enum(['true', 'false']).default('false'),
   EVENT_CALLBACK_ORIGINS: z.string().default(''),
-  EVENT_SECRET_KEY: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[0-9a-f]{64}$/i).optional())
+  EVENT_SECRET_KEY: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[0-9a-f]{64}$/i).optional()),
+  // Optional: enables /api/manage for the iPhone app. Unset keeps the endpoint off.
+  MANAGEMENT_TOKEN: z.preprocess(value => value === '' ? undefined : value, z.string().min(32).optional())
 }).refine(value => Boolean(value.GROK_WEBHOOK_URL) === Boolean(value.GROK_WEBHOOK_SECRET || value.GROK_WEBHOOK_TOKEN)
     && !(value.GROK_WEBHOOK_SECRET && value.GROK_WEBHOOK_TOKEN), 'Set a Grok URL and exactly one webhook credential')
   .refine(value => value.INGEST_TOKEN !== value.MCP_TOKEN && value.CRON_SECRET !== value.MCP_TOKEN
     && value.CRON_SECRET !== value.INGEST_TOKEN, 'Use separate tokens')
+  .refine(value => !value.MANAGEMENT_TOKEN || ![value.INGEST_TOKEN, value.MCP_TOKEN, value.CRON_SECRET,
+    value.GROK_WEBHOOK_TOKEN, value.GROK_WEBHOOK_SECRET, value.EVENT_SECRET_KEY]
+    .includes(value.MANAGEMENT_TOKEN), 'Use a separate management token')
   .refine(value => value.MCP_EVENTS_ENABLED !== 'true' || Boolean(value.EVENT_SECRET_KEY && value.EVENT_CALLBACK_ORIGINS),
     'MCP Events requires an encryption key and callback origins');
 export type Config = z.infer<typeof configSchema>;
@@ -90,7 +95,10 @@ export async function limitedText(message: Request | Response, max: number) {
 
 export async function dispatch(store: Store, config: Config, send: typeof fetch = fetch) {
   const items = await store.claim(config.GROK_MIN_INTERVAL_SECONDS, config.MCP_EVENTS_ENABLED === 'true');
+  let attempted = 0;
   for (const item of items) {
+    if (!store.canDeliver(item)) continue;
+    attempted++;
     let status = 0;
     let host = '';
     let failure = '';
@@ -120,5 +128,5 @@ export async function dispatch(store: Store, config: Config, send: typeof fetch 
     else console.warn('delivery failed', failure ? { ...log, error: failure } : log);
     await store.finish(item, status);
   }
-  return items.length;
+  return attempted;
 }
