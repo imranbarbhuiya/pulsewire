@@ -10,6 +10,11 @@ struct AssistantView: View {
     @State private var selection: AssistantClient?
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var size
+    private var columnCount: Int {
+        if size.isAccessibilitySize { return 1 }
+        return size > .large ? 2 : 3
+    }
+
     private var server: AssistantSetup? { AssistantSetup(address) }
 
     var body: some View {
@@ -52,25 +57,29 @@ struct AssistantView: View {
                 }
             }
             Section {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilitySize ? 220 : 138), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columnCount), spacing: 22) {
                     ForEach(AssistantClient.allCases) { client in
                         Button {
                             editing = false
                             selection = client
                         } label: {
-                            HStack(spacing: 10) {
+                            let layout = size.isAccessibilitySize ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 8))
+                            layout {
                                 AssistantIcon(client: client)
-                                Text(client.rawValue).font(.subheadline.weight(.medium))
-                                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
+                                Text(client.rawValue)
+                                    .font(.subheadline.weight(.medium))
+                                    .multilineTextAlignment(size.isAccessibilitySize ? .leading : .center)
+                                    .minimumScaleFactor(0.85)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .padding(.horizontal, 10).frame(minHeight: 62)
-                            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+                            .frame(maxWidth: .infinity, alignment: size.isAccessibilitySize ? .leading : .center)
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(client.rawValue)
                     }
-                }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    .disabled(server == nil).opacity(server == nil ? 0.72 : 1)
+                }
+                .padding(.vertical, 12)
+                .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+                .disabled(server == nil)
             } header: { Text("Choose an assistant") } footer: {
                 Text("Once approved, the assistant can read uploaded Health history and scores, read and write server notes, and subscribe to enabled events. Your iPhone journal stays private.")
             }
@@ -92,25 +101,37 @@ struct AssistantView: View {
 private struct AssistantIcon: View {
     let client: AssistantClient
 
-    private var style: (String, Color) {
+    private var logo: ImageResource? {
         switch client {
-        case .poke: ("sun.horizon.fill", .blue)
-        case .claude: ("sun.max.fill", .orange)
-        case .chatGPT: ("bubble.left.and.bubble.right.fill", .teal)
-        case .grok: ("circle.lefthalf.filled", .indigo)
-        case .muse: ("waveform", .blue)
-        case .instinct: ("figure.walk", .purple)
-        case .openClaw: ("terminal.fill", .red)
-        case .hermes: ("paperplane.fill", .indigo)
-        case .other: ("ellipsis", .gray)
+        case .grok: .assistantGrok
+        case .chatGPTDot: .assistantChatGPT
+        case .claudeDuet: .assistantDuet
+        case .muse: .assistantMuse
+        case .instinct: .assistantInstinct
+        case .openClaw: .assistantOpenClaw
+        case .hermes: .assistantHermes
+        case .poke: .assistantPoke
+        case .other: nil
         }
     }
 
     var body: some View {
-        Image(systemName: style.0).font(.headline)
-            .frame(width: 36, height: 36)
-            .foregroundStyle(style.1).background(style.1.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
-            .accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        ZStack {
+            if let logo {
+                Color.white
+                Image(logo).resizable().scaledToFit()
+                    .padding(client == .openClaw ? 7 : 0)
+                    .scaleEffect(client == .grok ? 1.24 : 1)
+            } else {
+                Color(uiColor: .tertiarySystemFill)
+                Image(systemName: "ellipsis").font(.title2.bold()).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 54, height: 54)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
+        .accessibilityHidden(true)
     }
 }
 
@@ -131,7 +152,7 @@ private struct AssistantConnectView: View {
                 Text(client.instructions)
                 Text(client.setupText(server)).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
                 if let link = client.link(server) {
-                    Button(client == .poke ? "Open prefilled setup" : "Copy URL & open \(client.rawValue)", systemImage: "arrow.up.right.square") {
+                    Button(client.openLabel, systemImage: "arrow.up.right.square") {
                         if client != .poke { copy(server.resource.absoluteString, label: "Server URL") }
                         openURL(link) { accepted in failed = !accepted }
                     }

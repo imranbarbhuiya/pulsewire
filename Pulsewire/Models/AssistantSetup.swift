@@ -46,9 +46,9 @@ struct AssistantSetup: Equatable, Sendable {
 }
 
 enum AssistantClient: String, CaseIterable, Identifiable {
-    case poke = "Poke", claude = "Claude", chatGPT = "ChatGPT", grok = "Grok Bot"
+    case grok = "Grok Bot", chatGPTDot = "ChatGPT Dot", claudeDuet = "Claude Duet"
     case muse = "Muse", instinct = "Instinct", openClaw = "OpenClaw", hermes = "Hermes Agent"
-    case other = "Something else"
+    case poke = "Poke", other = "Something else"
     var id: Self { self }
 
     func link(_ server: AssistantSetup) -> URL? {
@@ -58,8 +58,8 @@ enum AssistantClient: String, CaseIterable, Identifiable {
             parts?.queryItems = [URLQueryItem(name: "name", value: "Pulsewire"),
                                  URLQueryItem(name: "url", value: server.resource.absoluteString)]
             return parts?.url
-        case .claude: return URL(string: "https://claude.ai/customize/connectors")
-        case .chatGPT: return URL(string: "https://chatgpt.com/plugins")
+        case .claudeDuet: return URL(string: "https://claude.ai/customize/connectors")
+        case .chatGPTDot: return URL(string: "https://chatgpt.com/plugins")
         default: return nil
         }
     }
@@ -78,12 +78,21 @@ enum AssistantClient: String, CaseIterable, Identifiable {
     var instructions: String {
         switch self {
         case .poke: "Review the prefilled Pulsewire name and URL, then connect and approve access."
-        case .claude: "In Connectors, add a custom connector. Paste the URL and choose OAuth with automatic registration (DCR)."
-        case .chatGPT: "In ChatGPT on the web, choose Add and create an MCP plugin. Paste the URL, select OAuth, then install. Your workspace may require an admin."
+        case .claudeDuet: "Add a custom connector in Claude. Paste the URL and choose OAuth with automatic registration (DCR). Duet uses the apps connected to the same Claude account."
+        case .chatGPTDot: "In ChatGPT on the web, choose Add to create an MCP plugin. Paste the URL, select OAuth and install. Check Plugins in your dot’s profile for access. Your workspace may require admin approval."
         case .grok, .muse: "Send this message in a private chat with \(rawValue), then open the authorization link."
         case .instinct: "In connected apps, add an MCP server, paste the URL and sign in. If that option is missing, ask Instinct to add this URL as a remote MCP server."
         case .openClaw, .hermes: "Run this command on the computer hosting \(rawValue). Complete OAuth in your browser."
         case .other: "Add a remote Streamable HTTP server and choose OAuth with dynamic client registration."
+        }
+    }
+
+    var openLabel: String {
+        switch self {
+        case .poke: "Open prefilled setup"
+        case .chatGPTDot: "Copy URL & open ChatGPT Plugins"
+        case .claudeDuet: "Copy URL & open Claude Connectors"
+        default: "Open \(rawValue)"
         }
     }
 

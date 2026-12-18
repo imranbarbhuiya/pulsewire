@@ -5,7 +5,11 @@ Pulsewire uses a single-user HTTPS receiver. You need a deployed receiver for re
 1. [Set up the receiver](#deploy-the-receiver) and sync your iPhone. Check which Health metrics you have enabled before the first upload.
 2. Open **Settings → Assistants & MCP**. Pulsewire derives the public `/api/mcp` address from your saved `/api/health` webhook. You can also enter the HTTPS origin here without changing sync settings. Addresses containing credentials, queries, fragments or custom paths are rejected.
 3. Tap **Check server & events**. This checks the resource address and event names in public OAuth metadata. It sends no Health data or tokens. Older receivers may omit the event list. A successful check only confirms discovery.
-4. Choose your assistant and follow its instructions. Poke accepts a [prefilled integration](https://poke.com/docs/mcp-servers). Claude and ChatGPT open their setup pages with the URL copied. Grok Bot and Muse get a message to send in your private chat. Instinct and other clients get a URL. [OpenClaw](https://docs.openclaw.ai/cli/mcp) and Hermes Agent get OAuth commands for the machine running the agent.
+4. Choose your assistant and follow the setup sheet.
+   - **Grok Bot** and **Muse** give you a message to send in a private chat.
+   - **[ChatGPT Dot](https://learn.chatgpt.com/docs/dots/computers-and-apps)** copies the URL and opens ChatGPT Plugins. Install the MCP plugin on the account your dot uses. Check **Customize → Plugins** in your dot’s profile.
+   - **[Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)** copies the URL and opens Claude Connectors. Add Pulsewire as a custom connector on the same Claude account. Duet inherits connected apps.
+   - **Instinct** and **Something else** give you the URL to paste into the client. **[OpenClaw](https://docs.openclaw.ai/cli/mcp)** and **Hermes Agent** give you OAuth commands to run on the machine hosting the agent. **[Poke](https://poke.com/docs/mcp-servers)** opens a prefilled integration.
 5. Approve access on your own receiver’s authorization page. Check its hostname and the redirect host. Enter `MCP_TOKEN` only on that page. Use automatic OAuth registration (DCR) if prompted. For a trusted client with no OAuth support, use its private bearer credential setting. Never send keys in chat or put them in links.
 6. Ask the assistant to call `get_sync_status` and confirm the last upload time. Hosted accounts may restrict custom connectors or require admin approval.
 
@@ -72,3 +76,5 @@ Set the following on the Worker, then check the server again on the iPhone.
 Use **Copy event request** after connecting or ask the client to call `events/list`, then `events/subscribe` with the event name, arguments, webhook URL and signing secret. The receiver requires a signed challenge echo and caches successful checks for up to five minutes per subscription and key. Verify Standard Webhooks signatures and deduplicate retries by event ID. Renew before `refreshBefore` (up to 24 hours). Use `events/unsubscribe` with the same name, arguments and delivery URL to stop. In-flight requests may still complete.
 
 Subscriptions are live only. Use `get_health_changes` to catch up after downtime. Disabling events stops new subscriptions, queueing and dispatch. Existing unexpired pending deliveries can resume if enabled again. The separate routine webhook and ordinary MCP tools work independently.
+
+[Assistant icon sources and credits](assistant-icons.md)

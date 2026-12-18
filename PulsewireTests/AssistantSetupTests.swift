@@ -3,6 +3,16 @@ import Testing
 @testable import Pulsewire
 
 struct AssistantSetupTests {
+    @Test func assistantOrderAndAccountSetupLinks() throws {
+        #expect(AssistantClient.allCases.map(\.rawValue) == [
+            "Grok Bot", "ChatGPT Dot", "Claude Duet", "Muse", "Instinct",
+            "OpenClaw", "Hermes Agent", "Poke", "Something else"
+        ])
+        let server = try #require(AssistantSetup("https://health.example"))
+        #expect(AssistantClient.chatGPTDot.link(server)?.absoluteString == "https://chatgpt.com/plugins")
+        #expect(AssistantClient.claudeDuet.link(server)?.absoluteString == "https://claude.ai/customize/connectors")
+    }
+
     @Test func publicEndpointIsDerivedFromRecognizedReceiverPaths() throws {
         for suffix in ["", "/", "/api/mcp", "/api/health", "/api/health/"] {
             let server = try #require(AssistantSetup(" https://Receiver.example:8443\(suffix) "))
