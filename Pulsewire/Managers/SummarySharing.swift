@@ -19,13 +19,14 @@ final class SummarySharing: NSObject, WCSessionDelegate {
                        recovery: $0.day($0.asOf)?.score, strain: $0.activity($0.asOf)?.strain)
         }
         if var file = DaySummary.file {
-            if let latest, let data = try? JSONEncoder().encode(latest) {
+            if let latest {
                 do {
-                    try data.write(to: file, options: [.atomic, .completeFileProtection])
+                    // Only this opt-in summary needs to survive a locked widget refresh.
+                    try JSONEncoder().encode(latest).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                     var attributes = URLResourceValues()
                     attributes.isExcludedFromBackup = true
                     try file.setResourceValues(attributes)
-                } catch { try? FileManager.default.removeItem(at: file) }
+                } catch { /* Keep the last successful atomic write until the next refresh. */ }
             } else { try? FileManager.default.removeItem(at: file) }
             WidgetCenter.shared.reloadTimelines(ofKind: "DailySummary")
         }

@@ -83,11 +83,18 @@ private struct SummaryRow: View {
                             .cornerRadius(2).foregroundStyle(tint.gradient)
                     }
                     .chartXAxis(.hidden).chartYAxis(.hidden)
-                    .chartXScale(domain: previousEnd...history.asOf)
+                    .chartXScale(domain: chartDomain)
                     .frame(width: 92, height: 44).accessibilityHidden(true)
                 }
             }.padding(.vertical, 5)
         }
+    }
+
+    private var chartDomain: ClosedRange<Date> {
+        let calendar = Calendar.current
+        let end = calendar.dateInterval(of: .day, for: history.asOf)?.end ?? history.asOf
+        let start = calendar.date(byAdding: .day, value: -days, to: end) ?? end
+        return start...end
     }
 
     private func average(_ points: [TrendPoint]) -> Double? {
@@ -97,7 +104,19 @@ private struct SummaryRow: View {
 
 private struct JournalView: View {
     let history: DailyHistory?
-    @State private var store = JournalStore()
+    @State private var store: JournalStore?
+
+    var body: some View {
+        Group {
+            if let store { JournalContents(history: history, store: store) }
+            else { ProgressView().task { store = JournalStore() } }
+        }
+    }
+}
+
+private struct JournalContents: View {
+    let history: DailyHistory?
+    let store: JournalStore
     @State private var editing: JournalEntry?
     @State private var date = Date.now
     @State private var erase = false
