@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { eventName } from './contracts.js';
 import { limitedText, matchesSecret, type Config } from './delivery.js';
 import type { Store } from './store.js';
 
@@ -77,7 +78,7 @@ function authorizePage(params: {
 <body>
 <main>
   <h1>Connect to Pulsewire</h1>
-  <p>Enter your Pulsewire <code>MCP_TOKEN</code> to approve read/note access to your personal health MCP server.</p>
+  <p>Enter your Pulsewire <code>MCP_TOKEN</code> to allow this assistant to read uploaded health history and scores, read and write server notes, and subscribe to enabled events. Check the redirect host before approving.</p>
   <div class="meta">
     <strong>${escapeHtml(params.clientName)}</strong>
     Redirect: ${escapeHtml(host)}
@@ -141,6 +142,7 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request) });
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
     return Response.json({
+      pulsewire_events: config.MCP_EVENTS_ENABLED === 'true' ? eventName.options : [],
       resource: `${origin}/api/mcp`,
       authorization_servers: [origin],
       bearer_methods_supported: ['header'],

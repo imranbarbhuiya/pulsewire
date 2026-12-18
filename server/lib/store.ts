@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
-  estimates, sample, metric, timestamp,
+  estimates, sample, metric, timestamp, eventName, type EventName,
   type ChangesQuery, type DailySummaryQuery, type HealthNotesQuery,
   type HistoryQuery, type LogHealthNoteInput, type Payload, type WellnessTrendsQuery
 } from './contracts.js';
@@ -11,9 +11,13 @@ export interface SqlDriver {
   transaction<T>(fn: () => T): T;
 }
 
+export function subscriptionId(url: string, types: string[], name: EventName) {
+  return createHash('sha256').update(JSON.stringify(['personal', url, name, [...new Set(types)].sort()])).digest('hex');
+}
+
 const eventSchema = z.object({
-  eventId: z.uuid(),
-  name: z.literal('health.updated'),
+  eventId: z.string().min(1),
+  name: eventName,
   timestamp,
   data: z.object({
     batchId: z.uuid(),
@@ -79,6 +83,7 @@ const SCHEMA_STATEMENTS = [
     url TEXT NOT NULL,
     secret TEXT NOT NULL,
     metrics TEXT NOT NULL,
+    event_name TEXT NOT NULL DEFAULT 'health.updated',
     expires_at_ms INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS deliveries (
@@ -180,9 +185,12 @@ export class Store {
     for (const statement of SCHEMA_STATEMENTS) {
       this.sql.exec(statement);
     }
+    if (!this.sql.exec('PRAGMA table_info(subscriptions)').some(row => row['name'] === 'event_name')) {
+      this.sql.exec("ALTER TABLE subscriptions ADD COLUMN event_name TEXT NOT NULL DEFAULT 'health.updated'");
+    }
   }
 
-  async ingest(id: string, digest: string, body: Payload, grokEnabled: boolean) {
+  async ingest(id: string, digest: string, body: Payload, grokEnabled: boolean, eventsEnabled = true) {
     return this.sql.transaction(() => {
       const existing = this.sql.exec('SELECT digest FROM batches WHERE id = ?', id);
       if (existing.length > 0) {
@@ -218,6 +226,11 @@ export class Store {
         const eventData = {
           batchId: id,
           metrics: changedTypes,
+          // Keep per-type counts inside storage so filtered callbacks cannot expose the rest of a batch.
+          counts: Object.fromEntries(changedTypes.map(type => [type, {
+            samples: body.samples.filter(sample => sample.type === type).length,
+            deletions: body.deletedSamples.filter(sample => sample.type === type).length
+          }])),
           sampleCount: body.samples.length,
           deletionCount: body.deletedSamples.length,
           estimatesUpdated: body.estimates !== undefined
@@ -281,13 +294,15 @@ export class Store {
             nowMs
           );
         }
-        const subs = this.sql.exec(
-          'SELECT id, metrics FROM subscriptions WHERE expires_at_ms > ?',
+        const subs = eventsEnabled ? this.sql.exec(
+          'SELECT id, metrics, event_name FROM subscriptions WHERE expires_at_ms > ?',
           nowMs
-        );
+        ) : [];
         for (const sub of subs) {
           const subMetrics = z.array(z.string()).parse(JSON.parse(String(sub['metrics'])));
-          if (subMetrics.length === 0 || subMetrics.some(type => changedSet.has(type))) {
+          const matches = sub['event_name'] === 'wellness.updated' ? body.estimates !== undefined
+            : subMetrics.length === 0 || subMetrics.some(type => changedSet.has(type));
+          if (matches) {
             this.sql.exec(
               'INSERT INTO deliveries(event_id, target, next_attempt_ms) VALUES (?, ?, ?)',
               id,
@@ -431,25 +446,25 @@ export class Store {
     };
   }
 
-  async subscribe(url: string, secret: string, types: string[], ttlMs: number) {
+  async subscribe(url: string, secret: string, types: string[], ttlMs: number, name: EventName = 'health.updated') {
     const normalized = [...new Set(types)].sort();
-    const id = createHash('sha256').update(JSON.stringify(['personal', url, 'health.updated', normalized])).digest('hex');
-    const expiresMs = Date.now() + ttlMs;
-    const expires = new Date(expiresMs).toISOString();
-    this.sql.exec(
-      `INSERT INTO subscriptions(id, url, secret, metrics, expires_at_ms) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at_ms = excluded.expires_at_ms`,
-      id,
-      url,
-      secret,
-      JSON.stringify(normalized),
-      expiresMs
-    );
-    return { id, refreshBefore: expires, cursor: null, truncated: false };
+    const id = subscriptionId(url, normalized, name);
+    const now = Date.now();
+    const expiresMs = now + ttlMs;
+    return this.sql.transaction(() => {
+      // An expired subscription may still have retries awaiting daily cleanup. Never replay them.
+      this.sql.exec('DELETE FROM deliveries WHERE target = ? AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = ? AND expires_at_ms > ?)', id, id, now);
+      this.sql.exec(
+        'INSERT INTO subscriptions(id, url, secret, metrics, event_name, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?) '
+        + 'ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at_ms = excluded.expires_at_ms',
+        id, url, secret, JSON.stringify(normalized), name, expiresMs
+      );
+      return { id, refreshBefore: new Date(expiresMs).toISOString(), cursor: null, truncated: false };
+    });
   }
 
-  async unsubscribe(url: string, types: string[]) {
-    const id = createHash('sha256').update(JSON.stringify(['personal', url, 'health.updated', [...new Set(types)].sort()])).digest('hex');
+  async unsubscribe(url: string, types: string[], name: EventName = 'health.updated') {
+    const id = subscriptionId(url, types, name);
     return this.sql.transaction(() => {
       const removed = this.sql.exec('DELETE FROM subscriptions WHERE id = ? RETURNING id', id);
       if (removed.length > 0) {
@@ -518,7 +533,28 @@ export class Store {
         const ev = this.sql.exec('SELECT id, created_at, data FROM events WHERE id = ?', candidate.event_id)[0]!;
         const sub = candidate.target === 'grok'
           ? undefined
-          : this.sql.exec('SELECT url, secret FROM subscriptions WHERE id = ?', candidate.target)[0];
+          : this.sql.exec('SELECT url, secret, metrics, event_name FROM subscriptions WHERE id = ?', candidate.target)[0];
+        const name = eventName.parse(sub?.['event_name'] ?? 'health.updated');
+        const filter = sub ? z.array(z.string()).parse(JSON.parse(String(sub['metrics']))) : [];
+        const stored = JSON.parse(String(ev['data']));
+        const data = eventSchema.shape.data.parse(stored);
+        if (name === 'wellness.updated') {
+          data.metrics = [];
+          data.sampleCount = data.deletionCount = 0;
+        } else if (filter.length) {
+          const matching = data.metrics.filter(type => filter.includes(type));
+          if (matching.length !== data.metrics.length) {
+            // Old mixed batches have no per-type counts. Suppress them instead of leaking totals.
+            if (!stored.counts) {
+              this.sql.exec('DELETE FROM deliveries WHERE event_id = ? AND target = ?', candidate.event_id, candidate.target);
+              continue;
+            }
+            data.metrics = matching;
+            data.sampleCount = matching.reduce((sum, type) => sum + stored.counts[type].samples, 0);
+            data.deletionCount = matching.reduce((sum, type) => sum + stored.counts[type].deletions, 0);
+          }
+          delete data.estimatesUpdated;
+        }
         claimed.push(deliverySchema.parse({
           event_id: String(row['event_id']),
           target: String(row['target']),
@@ -527,10 +563,10 @@ export class Store {
           url: sub ? String(sub['url']) : null,
           secret: sub ? String(sub['secret']) : null,
           event: {
-            eventId: String(ev['id']),
-            name: 'health.updated',
+            eventId: name === 'wellness.updated' ? 'wellness_' + String(ev['id']) : String(ev['id']),
+            name,
             timestamp: String(ev['created_at']),
-            data: JSON.parse(String(ev['data'])),
+            data,
             cursor: null
           }
         }));
