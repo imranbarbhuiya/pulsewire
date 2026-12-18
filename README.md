@@ -6,7 +6,7 @@ See how you slept, how hard you trained, and how your stress and energy change t
 | :---: | :---: | :---: | :---: |
 | ![Sleep, recovery, strain, stress and energy](https://github.com/user-attachments/assets/97efee6c-f8a3-4077-827d-72e036586057) | ![Sleep stages and time asleep](https://github.com/user-attachments/assets/18531059-266f-4d3d-93eb-fa1ac0d52eb6) | ![Cardio strain and personal range](https://github.com/user-attachments/assets/50a21dc8-555c-4613-a05c-281a34038b87) | ![Weekly comparisons](https://github.com/user-attachments/assets/1ed4af86-ee1d-4653-b53a-fa265059edda) |
 
-*Screenshots use fictional readings.*
+[Watch the 15-second iPhone tour](https://github.com/user-attachments/assets/985450e9-a301-4bd9-ae9c-a5326e762859) · Screenshots and video use fictional readings.
 
 ## Get started
 
