@@ -34,7 +34,7 @@ final class HealthKitManager {
     }
 
     func startObservers() {
-        guard isAvailable else { return }
+        guard isAvailable, AppSettings.shared.canSync else { return }
         for metric in enabledMetrics where observers[metric] == nil {
             let query = HKObserverQuery(sampleType: metric.sampleType, predicate: nil) { _, completion, error in
                 // HealthKit permits completion on any queue, but its callback lacks Sendable.
@@ -54,7 +54,7 @@ final class HealthKitManager {
         guard isAvailable else { return }
         startObservers()
         authorizationError = nil
-        let enabled = Set(enabledMetrics)
+        let enabled = AppSettings.shared.canSync ? Set(enabledMetrics) : []
         for metric in HealthMetric.allCases {
             let type = metric.sampleType
             do {
@@ -77,12 +77,12 @@ final class HealthKitManager {
         guard isAvailable else { throw SyncError.unavailable }
         let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-Double(WellnessCalculator.lookbackDays) * 86_400), end: now, options: .strictStartDate)
         let recentActivityCutoff = now.addingTimeInterval(-48 * 3600)
-        let activityMetrics: Set<HealthMetric> = [.activeEnergy, .exerciseMinutes, .steps]
+        // Historical steps and exercise retain their timing for the inactive HRV baseline.
         let metricsToQuery = enabledMetrics.filter { WellnessCalculator.usedMetrics.contains($0) }
         var allReadings: [WellnessCalculator.Reading] = []
         for metric in metricsToQuery {
             try Task.checkCancellation()
-            let aggregateOld = activityMetrics.contains(metric)
+            let aggregateOld = metric == .activeEnergy
             let metricReadings = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[WellnessCalculator.Reading], Error>) in
                 let query = HKSampleQuery(sampleType: metric.sampleType, predicate: predicate, limit: HKObjectQueryNoLimit,
                     sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, result, error in
@@ -143,6 +143,11 @@ final class HealthKitManager {
                 value: total, source: bucket.source, motion: nil))
         }
         return readings
+    }
+
+    static func isAuthorizationUndetermined(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == HKErrorDomain && nsError.code == HKError.Code.errorAuthorizationNotDetermined.rawValue
     }
 
     static func isProtectedDataInaccessible(_ error: Error) -> Bool {

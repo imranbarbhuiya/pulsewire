@@ -1,47 +1,65 @@
 # Pulsewire
 
-A personal iPhone app that reads selected Apple Health metrics, updates your Slack status with approximate stress and energy scores, and sends JSON to your HTTPS webhook. An optional Cloudflare Workers receiver (with embedded SQLite Durable Object storage and Alarms) gives Grokbot access to uploaded health data through MCP tools and notifications. iOS 27 and Xcode 27; Swift 6 strict concurrency. The iOS app has no third-party dependencies, analytics, account, or HealthKit writes. MIT licensed.
+Pulsewire estimates stress and energy on your iPhone using Apple Health readings you select. You can use it privately, share an expiring Slack status, or send selected samples and scores to an HTTPS webhook. An optional single-user Cloudflare Worker stores uploads and exposes MCP tools and notifications. The app uses Swift 6 and Apple frameworks on iOS 27. No account, third-party SDK, analytics, or HealthKit writes are required. MIT licensed.
 
 ## Use
 
-- **Settings:** enable Slack and save a user OAuth token, or configure an optional HTTPS webhook. Send Test Payload checks only the webhook using synthetic data.
-- **Metrics:** enable metrics and tap Review Health Access to request read-only permission for those types. Existing permissions are managed in the Health app. HealthKit does not disclose whether you granted read access.
-- **Status:** sync manually and see the last result. Add **Sync Health Now** in Shortcuts, Siri, or an Action Button shortcut.
+1. Open **Status → Explore a Sample Day** to try the calculator with fictional readings. The example never enters the local report cache, Slack, or the webhook queue.
+2. Open **Metrics → Select Stress & Energy Metrics** or choose individual metrics. Tap **Review Health Access** to request read-only access. Existing permissions are managed in Health. iOS keeps read permissions private, so an empty result can mean missing readings or missing access.
+3. In **Status**, tap **Refresh on This iPhone**. You can inspect the score breakdown and tap a 15-minute block to see its time and classification. Set your sleep goal in **Settings**.
+4. Sharing is optional. With a destination configured, **Sync Now** replaces local refresh and enables background sync. **Sync Health Now** is also available in Shortcuts. A webhook receives readable history for *all selected metrics* as well as the estimate snapshot. Review the selection before saving a connection.
+
+The latest local report includes the comparisons, timeline, and energy breakdown. The app stores it in a protected file excluded from backups and clears it when the metric selection changes. These additional details stay on the phone. Configured webhook uploads still include the selected raw measurements. Without a destination, refresh is manual.
 
 Supported metrics: sleep stages, heart rate, resting heart rate, heart rate variability (SDNN and RMSSD), walking heart rate average, heart rate recovery (1-min), VO2 max, blood oxygen, sleeping wrist temperature, respiratory rate, breathing disturbances, steps, active energy, exercise minutes, workouts, workout effort (manual and estimated), time in daylight, and mindful minutes.
 
-## Slack without Welltory or a server
+## Optional Slack status
 
-Everything runs on your iPhone. An Apple Watch or other Health source supplies the HRV readings. Slack-only use needs no webhook, bot process, Vercel deployment, or additional raw-data store.
+Everything runs on your iPhone. An Apple Watch or other Health source supplies the HRV readings. Slack works without a webhook or server.
 
 1. Reuse your existing Slack app's **User OAuth Token** (`xoxp-`), or create a personal Slack app with the user scopes `users.profile:read` and `users.profile:write`. A bot token cannot update a user's status. Reinstall the Slack app in your workspace if you add scopes. [Slack API requirements](https://docs.slack.dev/reference/methods/users.profile.set/).
-2. Enter the token privately in Pulsewire Settings, enable Update Slack Automatically, then Save Slack Settings. This enables the core sleep, heart, HRV and activity/workout metrics and requests read-only Health permission. The token stays in the device-only Keychain.
-3. Disconnect Welltory's Slack integration and clear its existing status so the two apps do not compete. Pulsewire preserves an active status that it did not publish.
+2. Enter the token privately in Pulsewire Settings, enable Update Slack Automatically, then Save Slack Settings. With no webhook this selects the core sleep, heart, HRV and activity metrics. With a webhook it preserves the existing selection. Review the read-only Health request. The token stays in the device-only Keychain.
+3. Disconnect any competing status integration and clear its existing status. Pulsewire preserves an active status that it did not publish.
 4. Tap Sync Now. Existing Health history can populate the baseline immediately; otherwise the Status screen shows calibration progress. Enable sleep, heart rate, resting heart rate, HRV and activity/workout metrics for both estimates. Review Health Access after updating; existing installations keep their metric selections.
 
-A published status looks like `Stress ~62 · Energy ~48 (est.)`. Both are personal heuristic indices on a 0–100 scale, for approximate/fun use. They are not Welltory scores, measured psychological stress, diagnoses, or remaining calories. Stress and energy are independent; energy is not `100 − stress`. Calculation happens on the iPhone without an LLM or third-party SDK. The exact same snapshot is sent to the webhook even if Slack is disabled or its API fails.
+A published status looks like `Stress ~62 · Energy ~48 (est.)`. Slack uses the earliest expiry of the displayed scores. Unavailable scores display `—` and recent activity displays `Stress Active`. The app leaves active manual statuses alone.
 
-### Calculation: `pulsewire-wellness-v3`
+## How the estimates work
 
-Only enabled, readable metrics are used, over up to **60 prior baseline days** (7 distinct baseline days minimum). Each metric uses one source, selected by the number of distinct days of coverage with a deterministic source-name tie break. Sources and HRV types are never pooled. Comparisons use daily medians and robust deviations from the median (`1.4826 × MAD`, with scale floors); deviations are capped at ±3.
+**These 0–100 scores are personal wellness estimates.** Physical activation has many causes. The scores cannot identify emotions, diagnose illness, measure remaining calories or guide treatment. Confidence describes available evidence. The coefficients, cutoffs and scores have no clinical validation.
 
-- **Readiness & 60-day SWC:** compares a 7-day rolling mean of overnight `ln(RMSSD)` (minimum 3 nights, falling back to `ln(SDNN)`) and its 7-day coefficient of variation (`hrv7dCVPercent`) against your 60-day Smallest Worthwhile Change (`±0.5 × spread`) to classify HRV status (`normal`, `suppressed`, `elevated`), combined with true overnight sleeping HR (median HR during sleep) and sleep quality into a 0–100 morning `readiness` score.
-- **Stress & Autonomic Balance:** compares up to three recent inactive `ln(RMSSD)` readings with prior readings within ±3 hours of that time of day (falling back to SDNN), corroborated 70/30 with nearby inactive HR when available. Movement, workouts, and 30-minute recovery withhold stress. Tracks daytime `stressMinutes`, `recoveryMinutes`, and `activeMinutes` since waking.
-- **Sleep Regularity Index (SRI) & Morning Energy:** computes 14-day epoch-by-epoch Sleep Regularity Index (0–100, requiring ≥5 sleep days) alongside duration vs. your Sleep Goal, continuity, overnight HRV, and overnight sleeping HR. Multi-day sleep debt uses exponential decay (`τ = 4 days`) over up to 10 nights.
-- **Daytime Energy (Two-Process Model + TRIMP):** combines Borbély's saturating homeostatic sleep pressure (Process S, `τw = 18.2 h`) with a gentle circadian modifier anchored to your habitual sleep midpoint (Process C), plus physical load prioritized from **Banister TRIMP** (Heart Rate Reserve, falling back to `activeEnergy` / `exerciseMinutes` / `steps`), daytime stress load, naps, and rest credits. Also exports 7-day vs. 28-day **EWMA workload** (`trainingLoad`).
-- **Multi-Vital Physiological Strain Radar:** evaluates sleeping wrist temperature, overnight sleeping HR, overnight HRV, respiratory rate, blood oxygen, and breathing disturbances against personal 60-day baselines. Two or more co-occurring shifted vitals flag `vitals.status = "elevated"` and lower score confidence without diagnosing illness. The receiver remains backwards-compatible with `v1` and `v2` snapshots.
+### Personal baseline
 
-Stress expires 90 minutes after its supporting HRV reading. Energy requires a heart/HRV reading within 90 minutes and expires with that signal; reopening the app cannot renew old measurements. Slack uses the earliest expiry of the displayed scores. Missing scores display `—`; current activity displays `Stress Active`. Updates depend on HealthKit and iOS background time, not a fixed sampling interval. The Status screen shows each score's confidence; the webhook also includes calculation/measurement/expiry times and context. Tokens remain in Keychain. Active statuses published by another app or manually are preserved.
+The `pulsewire-wellness-v4` calculator uses only selected, readable inputs. It looks back up to 60 prior days with one source per metric. A current source with at least eight days of coverage takes priority, followed by coverage and a stable source identifier tie-break. Workouts from any source can exclude a resting reading. HRV methods stay separate. Typical levels use daily medians, and deviations use the median absolute deviation scaled by 1.4826, a minimum spread and a cap of three in either direction.
+
+### Stress and daytime balance
+
+- Compare quiet, awake HRV with at least seven prior days within three hours of the same local clock time. Movement, workouts and 30 minutes of workout recovery suppress stress. A reading from before a nap or workout cannot resume the score afterward.
+- Use the freshest qualifying HRV method, preferring RMSSD on ties. Combine up to three five-minute groups from the last 90 minutes on a log scale. When available, nearby resting heart rate contributes 30% and HRV contributes 70%. Lower HRV and higher heart rate raise the score from a typical value of 30. Isolated HRV or strongly conflicting signals reduce the size of the change.
+- The timeline assigns each completed 15-minute period since wake its own evidence. A reading can support just one block. Values of 55 or more count as elevated and 25 or less as restful. Activity, naps and gaps have separate labels. These are classified intervals, not continuous measurements.
+- Stress expires 90 minutes after its HRV reading. Energy requires a heart rate or HRV reading within 90 minutes and expires with that signal. Refreshing cannot extend validity. A cached v3 display is replaced at the next calculation.
+
+### Recovery and energy
+
+- Morning energy needs a main sleep of at least three hours ending within the last 30 hours and seven earlier sleep days. Duration versus goal, continuity, regularity, overnight HRV and heart rate inform the starting value. The shortfall is a weighted average of missed sleep across up to ten calendar days with a four-day decay constant. Missing nights are skipped.
+- Sleep regularity compares 15-minute samples of asleep stages across 14 complete local days. It requires five adjacent day pairs and skips missing days and daylight-saving transitions. Sleeping heart rate needs three readings during recorded sleep. Resting heart rate can separately inform energy.
+- Readiness compares at least three recorded nights in the latest seven wake dates with at least seven earlier nights outside that window. It combines sleep, overnight recovery and the weekly log-HRV trend. Multiple shifted vitals or an extreme deviation lower confidence. No vitals status is shown without a comparison.
+- Time awake, activity and observed stress draw down energy proportionally. The model uses saturating sleep pressure, a small body-clock adjustment anchored to habitual sleep midpoint, and capped nap and rest credits. The point breakdown reconciles to the displayed estimate.
+- Heart-rate-reserve workload (TRIMP) requires paired readings during exercise or active movement. With insufficient workout evidence, the calculator uses one available activity measure in priority order of active energy, exercise minutes or steps. The current workout total follows wake time when known. The 7-day and 28-day exponentially weighted averages use calendar days to avoid charging overnight activity twice.
+
+For background on the design, see [HRV measurement conditions](https://pubmed.ncbi.nlm.nih.gov/31451951/), [ambulatory measurement and confounding factors](https://pmc.ncbi.nlm.nih.gov/articles/PMC11539922/) and [the two-process model of sleep regulation](https://pubmed.ncbi.nlm.nih.gov/26762182/). These references describe underlying concepts. The scoring formula is specific to Pulsewire.
+
+**Rollout order** — Update the receiver before releasing the iPhone build. Older receivers reject v4. The updated receiver accepts queued v1–v3 uploads as well as v4. The trends tool retains daily history across versions and limits summary averages and elevated-vitals counts to the latest version in the window. See `summary.algorithm` and `summary.daysInAverages`.
 
 ## Webhook sync and delivery
 
-Anchored HealthKit queries read available history on first use, then additions and deletions, in batches of up to 500 changes per metric. There is no moving date filter that could miss late-arriving samples. Background delivery uses HealthKit observer queries, restored at launch. iOS controls background timing; force-quitting, locked Health data, or system restrictions can delay sync.
+Initial webhook sync reads up to 30 days of heart rate, steps, exercise minutes and active energy, and 90 days of other selected metrics. Subsequent anchored queries read additions and deletions in batches of up to 500 changes per metric. Background delivery uses HealthKit observer queries, restored at launch. iOS controls background timing; force-quitting, locked Health data, or system restrictions can delay sync.
 
 Before upload, the app atomically persists the JSON body, request ID, destination, and proposed anchors. Only a 2xx response advances anchors and removes that batch. A failed request stops the sync; the same batch retries on the next manual sync, Health update, app activation, or protected-data unlock notification. There is no guaranteed retry interval or continuous background process.
 
 Requests include `Content-Type: application/json`, `Idempotency-Key`, and an optional `X-Pulsewire-Token`. Redirects are rejected. Receivers should deduplicate both request IDs and sample UUIDs: if the server accepts a request but its response is lost, delivery can repeat. Changing the destination resets anchors and the outbox so available history is exported to the new receiver. Upgrading from the older destination-independent anchor format also restarts history once. Disabling a metric discards an incompatible unsent batch without advancing its anchors.
 
-After each successful webhook sync, an empty heartbeat payload reports `enabledMetrics` and the device sync timestamp, including when there were no new samples. This is retried through the same outbox. A recent heartbeat does not imply recent Watch measurements or prove that HealthKit read access was granted.
+The final batch includes the estimate snapshot, `enabledMetrics` and the device sync timestamp even when there are no new samples. This is retried through the same outbox. A recent heartbeat does not imply recent Watch measurements or prove that HealthKit read access was granted.
 
 Webhook URL, selection, Slack opt-in, and the last published Slack status/sample ID live in UserDefaults. Tokens use the device-only Keychain, accessible after first unlock. The outbox and anchors live in Application Support, excluded from backup and protected until first unlock. They contain sensitive Health data until delivery. Neither tokens nor server response bodies are logged. Raw Health samples go only to the webhook you configure; enabling Slack separately permits the derived status to be sent to your Slack profile.
 

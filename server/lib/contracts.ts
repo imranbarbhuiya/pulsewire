@@ -45,7 +45,7 @@ export const autonomicBalanceEstimate = z.object({
   observedMinutes: z.number().int().min(0).max(2400)
 });
 export const estimates = z.object({
-  algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2', 'pulsewire-wellness-v3']), calculatedAt: timestamp,
+  algorithm: z.enum(['pulsewire-wellness-v1', 'pulsewire-wellness-v2', 'pulsewire-wellness-v3', 'pulsewire-wellness-v4']), calculatedAt: timestamp,
   stress: estimateScore.nullish(), energy: estimateScore.nullish(),
   state: z.enum(['ready', 'active', 'calibrating', 'unavailable']),
   baselineDays: z.number().int().min(0).max(60),

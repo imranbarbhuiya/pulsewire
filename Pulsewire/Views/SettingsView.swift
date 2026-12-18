@@ -37,8 +37,12 @@ struct SettingsView: View {
                             if previous != value { SlackSyncManager.shared.resetPublishedStatus() }
                             settings.slackEnabled = slackEnabled
                             if slackEnabled {
-                                settings.enabledMetrics.formUnion([.sleepAnalysis, .heartRate, .restingHeartRate, .heartRateVariability, .heartRateVariabilityRMSSD, .steps, .activeEnergy, .exerciseMinutes, .workouts].map { (metric: HealthMetric) in metric.rawValue })
+                                if !settings.isConfigured {
+                                    settings.enabledMetrics.formUnion(WellnessCalculator.coreMetrics)
+                                }
                                 await HealthKitManager.shared.requestAuthorization()
+                            } else {
+                                await HealthKitManager.shared.updateObservers()
                             }
                             message = "Slack settings saved. Use Sync Now to check your baseline and update your status."
                         } catch { message = error.localizedDescription }
@@ -47,7 +51,7 @@ struct SettingsView: View {
             } header: {
                 Text("Slack")
             } footer: {
-                Text("Publishes approximate stress and energy using sleep, heart signals and activity, with at least 7 baseline days. Your token stays in Keychain. Disconnect Welltory’s Slack integration and clear its status first. Active manual statuses are preserved.")
+                Text("Publishes approximate stress and energy using sleep, heart signals and activity, with at least 7 baseline days. Your token stays in Keychain. With a webhook, only your selected metrics are used. Active manual statuses are preserved.")
             }
             .disabled(sync.isSyncing || savingSlack || testing)
 
@@ -78,17 +82,14 @@ struct SettingsView: View {
                         else { try KeychainHelper.shared.store(key: "authToken", value: trimmedToken) }
                         token = trimmedToken
                         settings.webhookURL = value
-                        if settings.isConfigured {
-                            BackgroundSyncScheduler.scheduleRefresh()
-                            Task { await HealthKitManager.shared.updateObservers() }
-                        }
-                        message = settings.isConfigured ? "Connection saved." : "Enter a valid HTTPS URL with a hostname."
+                        Task { await HealthKitManager.shared.updateObservers() }
+                        message = value.isEmpty ? "Webhook disconnected." : settings.isConfigured ? "Connection saved." : "Enter a valid HTTPS URL with a hostname."
                     } catch { message = error.localizedDescription }
                 }
             } header: {
                 Text("Webhook (Optional)")
             } footer: {
-                Text("Your token stays in the Keychain and is sent as X-Pulsewire-Token. Changing the destination re-reads any unsent batch; previously delivered history is not resent.")
+                Text("Your token stays in the Keychain and is sent as X-Pulsewire-Token. Saving a new destination sends the history of all selected metrics on the next sync. Clear the URL to disconnect.")
             }
             .disabled(sync.isSyncing || testing || savingSlack)
 

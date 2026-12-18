@@ -8,105 +8,118 @@ struct ContentView: View {
     @State private var slack = SlackSyncManager.shared
     @State private var selection = 0
     @State private var feedback = 0
+    @State private var localError: String?
+
+    private func refreshOnDevice() async {
+        localError = nil
+        do {
+            try await sync.refreshLocally()
+        } catch {
+            localError = HealthKitManager.isAuthorizationUndetermined(error)
+                ? "Review Health access for your selected metrics, then refresh."
+                : error.localizedDescription
+        }
+    }
+
+    private var exampleLink: some View {
+        NavigationLink {
+            ExampleDayView()
+        } label: {
+            Label("Explore a Sample Day", systemImage: "sun.max")
+        }
+    }
 
     var body: some View {
         TabView(selection: $selection) {
             Tab("Status", systemImage: "arrow.triangle.2.circlepath", value: 0) {
                 NavigationStack {
                     List {
-                        if !settings.canSync {
-                            ContentUnavailableView {
-                                Label("Connect a Destination", systemImage: "point.3.connected.trianglepath.dotted")
-                            } description: {
-                                Text("Update your Slack status with stress and energy estimates, or send selected Health data to your own webhook.")
-                            } actions: {
-                                Button("Open Settings") { selection = 2 }
-                            }
+                        if let report = sync.report, !settings.enabledMetrics.isEmpty {
+                            WellnessSections(report: report)
                         } else if settings.enabledMetrics.isEmpty {
-                            ContentUnavailableView {
-                                Label("Choose Your Metrics", systemImage: "heart.text.square")
-                            } description: {
-                                Text("Choose what to share, then allow read access in Health.")
-                            } actions: {
-                                Button("Choose Metrics") { selection = 1 }
-                            }
-                        }
-                        Section("Sync") {
-                            if sync.isSyncing {
-                                HStack {
-                                    ProgressView()
-                                    Text(sync.syncProgress).foregroundStyle(.secondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                            } else {
-                                Label(settings.lastSyncStatus, systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            if let date = settings.lastSyncDate {
-                                LabeledContent("Last Completed") {
-                                    Text(date, format: .dateTime.month().day().hour().minute())
-                                }
-                            }
-                            if let bgDate = settings.lastBackgroundSyncDate {
-                                LabeledContent("Last Auto-Sync") {
-                                    Text(bgDate, format: .dateTime.month().day().hour().minute())
-                                }
-                            }
-                            if UIApplication.shared.backgroundRefreshStatus != .available {
-                                Label("Background App Refresh is off in iOS Settings.", systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button {
-                                Task {
-                                    do { try await sync.syncNow(); feedback += 1 }
-                                    catch { feedback -= 1 }
-                                }
-                            } label: {
-                                Label("Sync Now", systemImage: "arrow.clockwise")
-                            }
-                            .disabled(sync.isSyncing || !settings.canSync || settings.enabledMetrics.isEmpty)
-                            .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
-                            .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
-                        }
-                        if let estimate = sync.estimates {
                             Section {
-                                TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                                    LabeledContent("Stress", value: estimate.stress.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? (estimate.state == "active" ? "Active / recovering" : "Unavailable"))
-                                    LabeledContent("Energy", value: estimate.energy.map { $0.isFresh(at: timeline.date) ? "~\($0.value)/100 · \($0.confidence) confidence" : "Out of date" } ?? "Unavailable")
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Image(systemName: "waveform.path.ecg").font(.largeTitle).foregroundStyle(.teal)
+                                    Text("Stress & Energy").font(.title2.bold())
+                                    Text("See how sleep, activity and heart readings shape your day. Choose what Pulsewire can read in Apple Health.")
+                                        .foregroundStyle(.secondary)
+                                    Button("Choose Metrics") { selection = 1 }
+                                        .buttonStyle(.borderedProminent)
                                 }
-                                if let readiness = estimate.readiness {
-                                    LabeledContent("Readiness", value: "~\(readiness.score)/100 · HRV \(readiness.status)")
-                                }
-                                if let sri = estimate.sleepRegularity {
-                                    LabeledContent("Sleep Regularity", value: "\(Int(sri.rounded()))/100")
-                                }
-                                if let hr = estimate.sleepingHeartRate {
-                                    LabeledContent("Sleeping HR", value: "\(hr.formatted(.number.precision(.fractionLength(0...1)))) bpm")
-                                }
-                                if let vitals = estimate.vitals {
-                                    LabeledContent("Overnight Vitals", value: vitals.outlierCount == 0 ? "Normal" : "\(vitals.status.capitalized) (\(vitals.outlierCount) shifted)")
-                                }
-                                if let load = estimate.trainingLoad, let ratio = load.ratio {
-                                    LabeledContent("Workload (7d/28d)", value: "\(ratio.formatted(.number.precision(.fractionLength(1...2))))× (\(load.source))")
-                                }
-                                if let balance = estimate.autonomicBalance, balance.observedMinutes > 0 {
-                                    LabeledContent("Daytime Balance", value: "\(balance.recoveryMinutes)m rest · \(balance.stressMinutes)m stress")
-                                }
-                                LabeledContent("Baseline", value: "\(estimate.baselineDays) days")
-                                ForEach(estimate.context, id: \.self) { Text($0).foregroundStyle(.secondary) }
-                                if settings.slackEnabled { Text(slack.statusMessage).foregroundStyle(.secondary) }
-                            } header: {
-                                Label("Stress & Energy", systemImage: "waveform.path.ecg")
-                            } footer: {
-                                Text("Personal estimates for fun, not measured stress or remaining calories. The same estimates go to Slack and your webhook. Missing or old readings are shown as unavailable.")
+                                .padding(.vertical, 10)
                             }
                         }
-                        Section {
-                            LabeledContent("Enabled Metrics", value: "\(settings.enabledMetrics.count)")
-                            if let host = settings.endpoint?.host {
-                                LabeledContent("Destination", value: host)
+                        if !settings.canSync {
+                            Section {
+                                if !settings.enabledMetrics.isEmpty {
+                                    if sync.isSyncing {
+                                        ProgressView(sync.syncProgress)
+                                    } else {
+                                        if sync.report == nil || localError != nil || sync.report?.snapshot.inputMetrics.isEmpty == true {
+                                            Button("Review Health Access", systemImage: "heart.text.square") {
+                                                Task {
+                                                    await health.requestAuthorization()
+                                                    if let error = health.authorizationError { localError = error }
+                                                    else { await refreshOnDevice() }
+                                                }
+                                            }
+                                            .disabled(sync.isSyncing || health.isRequestingAuthorization || !health.isAvailable)
+                                        }
+                                        Button("Refresh on This iPhone", systemImage: "arrow.clockwise") {
+                                            Task { await refreshOnDevice() }
+                                        }
+                                        .disabled(health.isRequestingAuthorization)
+                                    }
+                                    if let localError { Text(localError).foregroundStyle(.secondary) }
+                                }
+                                exampleLink
+                            } header: {
+                                Label("On this iPhone", systemImage: "lock.fill")
+                            } footer: {
+                                Text("No account required. Your data stays on this iPhone unless you connect Slack or a webhook in Settings.")
                             }
-                        } footer: {
-                            Text("Auto-sync runs via HealthKit background delivery and iOS Background App Refresh. If your iPhone is locked when new Watch data arrives, Pulsewire retries automatically once unlocked or during the next background refresh.")
+                        } else {
+                            Section("Sync") {
+                                if sync.isSyncing {
+                                    HStack {
+                                        ProgressView()
+                                        Text(sync.syncProgress).foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                } else {
+                                    Label(settings.lastSyncStatus, systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                if let date = settings.lastSyncDate {
+                                    LabeledContent("Last Completed") {
+                                        Text(date, format: .dateTime.month().day().hour().minute())
+                                    }
+                                }
+                                if let bgDate = settings.lastBackgroundSyncDate {
+                                    LabeledContent("Last Auto-Sync") {
+                                        Text(bgDate, format: .dateTime.month().day().hour().minute())
+                                    }
+                                }
+                                if UIApplication.shared.backgroundRefreshStatus != .available {
+                                    Label("Background App Refresh is off in iOS Settings.", systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button {
+                                    Task {
+                                        do { try await sync.syncNow(); feedback += 1 }
+                                        catch { feedback -= 1 }
+                                    }
+                                } label: {
+                                    Label("Sync Now", systemImage: "arrow.clockwise")
+                                }
+                                .disabled(sync.isSyncing || !settings.canSync || settings.enabledMetrics.isEmpty)
+                                .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
+                                .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
+                                if settings.slackEnabled { Text(slack.statusMessage).foregroundStyle(.secondary) }
+                                if let host = settings.endpoint?.host {
+                                    LabeledContent("Destination", value: host)
+                                }
+                                exampleLink
+                            }
                         }
                     }
                     .navigationTitle("Pulsewire")
@@ -126,12 +139,18 @@ struct ContentView: View {
                             }
                         }
                         Section {
+                            if !settings.canSync && !WellnessCalculator.coreMetrics.isSubset(of: settings.enabledMetrics) {
+                                Button("Select Stress & Energy Metrics", systemImage: "waveform.path.ecg") {
+                                    settings.enabledMetrics.formUnion(WellnessCalculator.coreMetrics)
+                                }
+                                .disabled(sync.isSyncing || health.isRequestingAuthorization)
+                            }
                             Button {
                                 Task { await health.requestAuthorization() }
                             } label: {
                                 Label(health.isRequestingAuthorization ? "Requesting Access…" : "Review Health Access", systemImage: "heart.text.square")
                             }
-                            .disabled(settings.enabledMetrics.isEmpty || health.isRequestingAuthorization || !health.isAvailable)
+                            .disabled(sync.isSyncing || settings.enabledMetrics.isEmpty || health.isRequestingAuthorization || !health.isAvailable)
                             if settings.enabledMetrics.count < HealthMetric.allCases.count {
                                 Button {
                                     settings.enabledMetrics.formUnion(HealthMetric.allCases.map(\.rawValue))
@@ -139,7 +158,7 @@ struct ContentView: View {
                                 } label: {
                                     Label("Enable All Metrics", systemImage: "checkmark.circle")
                                 }
-                                .disabled(health.isRequestingAuthorization || !health.isAvailable)
+                                .disabled(sync.isSyncing || health.isRequestingAuthorization || !health.isAvailable)
                             }
                             if let error = health.authorizationError { Text(error).foregroundStyle(.secondary) }
                         } footer: {
@@ -157,10 +176,10 @@ struct ContentView: View {
                                 )) {
                                     Label(metric == .heartRateVariability ? "HRV (SDNN)" : metric.rawValue, systemImage: metric.sfSymbol)
                                 }
-                                .disabled(health.isRequestingAuthorization)
+                                .disabled(sync.isSyncing || health.isRequestingAuthorization)
                             }
                         } footer: {
-                            Text("Only enabled metrics are read. Webhook sync sends their available history in batches. Turning a metric off stops its background delivery.")
+                            Text(settings.isConfigured ? "Your webhook receives the enabled metrics and their available history. Turning off a metric stops future collection." : "Stress uses resting HRV. Energy needs sleep and a recent heart reading. Activity helps distinguish exercise from stress.")
                         }
                     }
                     .navigationTitle("Metrics")
@@ -170,6 +189,10 @@ struct ContentView: View {
             Tab("Settings", systemImage: "gearshape", value: 2) {
                 NavigationStack { SettingsView() }
             }
+        }
+        .onChange(of: settings.enabledMetrics) { _, _ in
+            sync.clearReport()
+            localError = nil
         }
     }
 }
