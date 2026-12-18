@@ -2,6 +2,7 @@ import Foundation
 
 /// Only the snapshot is part of the webhook contract. Keep the supporting measurements on device.
 struct WellnessReport: Codable, Equatable, Sendable {
+    var history: DailyHistory? = nil
     let snapshot: WellnessEstimates
     let stressDays: Int
     let sleepDays: Int

@@ -369,17 +369,19 @@ final class SyncManager {
         let readings = try await HealthKitManager.shared.estimateReadings()
         let sleepGoal = AppSettings.shared.sleepGoal
         let result = await Task.detached(priority: .utility) {
-            WellnessCalculator.report(readings: readings, sleepGoal: sleepGoal)
+            DailyHistory.report(readings: readings, now: .now, goal: sleepGoal)
         }.value
         try Task.checkCancellation()
         guard selected == AppSettings.shared.enabledMetrics else { throw CancellationError() }
         report = result
         writeProtected(result, to: estimatesFile)
+        if self === Self.shared { SummarySharing.shared.publish(result) }
         return result
     }
 
     func clearReport() {
         report = nil
+        if self === Self.shared { SummarySharing.shared.publish(nil) }
         try? FileManager.default.removeItem(at: estimatesFile)
     }
 

@@ -1,25 +1,5 @@
 import SwiftUI
 
-struct ExampleDayView: View {
-    @State private var report: WellnessReport?
-
-    var body: some View {
-        List {
-            if let report, let date = try? Date(report.snapshot.calculatedAt, strategy: .iso8601) {
-                WellnessSections(report: report, date: date)
-            } else {
-                ProgressView()
-            }
-        }
-        .navigationTitle("Sample Day")
-        .task {
-            if report == nil {
-                report = await Task.detached { WellnessReport.example() }.value
-            }
-        }
-    }
-}
-
 struct WellnessSections: View {
     let report: WellnessReport
     var date: Date?
@@ -71,9 +51,9 @@ struct WellnessSections: View {
 
         if snapshot.readiness != nil || snapshot.sleepRegularity != nil || snapshot.sleepingHeartRate != nil ||
             snapshot.vitals != nil || snapshot.trainingLoad != nil {
-            Section("Recovery & activity") {
+            Section("Additional signals") {
                 if let readiness = snapshot.readiness {
-                    LabeledContent("Readiness", value: "\(readiness.score)/100")
+                    LabeledContent("Readiness at refresh", value: "\(readiness.score)/100")
                     LabeledContent("Weekly HRV", value: readiness.status.capitalized)
                 }
                 if let sri = snapshot.sleepRegularity {
@@ -227,7 +207,7 @@ private extension WellnessReport.Interval {
     }
 }
 
-private func duration(_ minutes: Int) -> String {
+func duration(_ minutes: Int) -> String {
     Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
 }
 

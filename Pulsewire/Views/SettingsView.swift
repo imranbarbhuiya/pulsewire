@@ -11,10 +11,32 @@ struct SettingsView: View {
     @State private var token = ""
     @State private var message: String?
     @State private var testing = false
+    @AppStorage("shareDailySummary") private var shareDailySummary = false
     @State private var feedback = 0
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink { MetricsView() } label: {
+                    Label("Health Metrics", systemImage: "heart.text.square")
+                }
+                NavigationLink { CoverageView(report: sync.report) } label: {
+                    Label("Data Coverage", systemImage: "chart.bar.xaxis")
+                }
+                NavigationLink { PreferencesView() } label: {
+                    Label("Sleep & Reminders", systemImage: "moon.stars")
+                }
+            } footer: {
+                Text("If connected, Slack receives status scores and your webhook receives selected measurements and a score summary. Journal entries stay on this iPhone.")
+            }
+            Section {
+                Toggle("Widget & Watch", isOn: $shareDailySummary)
+                    .onChange(of: shareDailySummary) { SummarySharing.shared.publish(sync.report) }
+            } footer: {
+                Text("Share today’s sleep, recovery, strain and refresh time with the widget and paired Apple Watch. Scores may be visible on your Lock Screen. Turning this off clears them on the next widget refresh and Watch connection.")
+            }
+            if settings.canSync { SyncSection() }
+
             Section {
                 Toggle("Update Slack Automatically", isOn: $slackEnabled)
                 SecureField("Slack User OAuth Token", text: $slackToken)
@@ -54,14 +76,6 @@ struct SettingsView: View {
                 Text("Publishes approximate stress and energy using sleep, heart signals and activity, with at least 7 baseline days. Your token stays in Keychain. With a webhook, only your selected metrics are used. Active manual statuses are preserved.")
             }
             .disabled(sync.isSyncing || savingSlack || testing)
-
-            Section {
-                Stepper(value: $settings.sleepGoal, in: 6...10, step: 0.25) {
-                    LabeledContent("Sleep Goal", value: "\(settings.sleepGoal.formatted()) hours")
-                }
-            } footer: {
-                Text("The energy estimate compares sleep with this goal, rather than treating your usual short nights as enough sleep.")
-            }
 
             Section {
                 TextField("HTTPS Webhook URL", text: $webhook)
