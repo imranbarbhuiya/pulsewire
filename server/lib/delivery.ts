@@ -106,13 +106,14 @@ export async function dispatch(store: Store, config: Config, send: typeof fetch 
       else if (new URL(url).protocol !== 'https:') throw new Error('Grok webhook must use HTTPS');
       const body = JSON.stringify(item.event);
       const headers: Record<string, string> = bearer ? { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }
-        : secret ? signingHeaders(item.event_id, body, secret) : {};
+        : secret ? signingHeaders(item.event.eventId, body, secret) : {};
       if (item.target !== 'grok') headers['X-MCP-Subscription-Id'] = item.target;
       const response = await send(url, { method: 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(15_000) });
       status = response.status;
       await response.body?.cancel();
     } catch (error) {
-      failure = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      // Fetch errors may include the callback path, which can be a bearer capability.
+      failure = error instanceof Error ? error.name : 'DeliveryError';
     }
     const log = { target: item.target === 'grok' ? 'grok' : 'subscription', host, attempt: item.attempts, ms: Date.now() - started, status };
     if (status >= 200 && status < 300) console.log('delivery ok', log);

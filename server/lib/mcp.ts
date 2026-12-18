@@ -3,10 +3,13 @@ import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotoco
 import { z } from 'zod';
 import {
   changesQuery, dailySummaryQuery, filters, healthNotesQuery,
-  historyQuery, logHealthNoteInput, metrics, subscription, wellnessTrendsQuery
+  historyQuery, logHealthNoteInput, metrics, subscription, subscriptionIdentity, eventName, wellnessTrendsQuery
 } from './contracts.js';
 import { callbackURL, encryptSecret, verifyCallback, type Config } from './delivery.js';
-import type { Store } from './store.js';
+import { subscriptionId, type Store } from './store.js';
+
+// Reuse a recent successful challenge only for an identical subscription and signing key.
+const verified = new WeakMap<Store, Map<string, number>>();
 
 export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
   return createMcpHandler(() => {
@@ -102,26 +105,47 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
       const capabilities = { experimental: { 'pulsewire/mcp-events': {} }, events: {} };
       server.server.registerCapabilities(capabilities);
       server.server.setRequestHandler('events/list', { params: z.object({}) }, async () => ({
-        events: [{ name: 'health.updated', description: 'Health samples were uploaded or deleted. Fetch details through tools. Webhook-only, live events; no cursor replay.',
-          delivery: ['webhook'], inputSchema: z.toJSONSchema(filters),
-          payloadSchema: { type: 'object', properties: { batchId: { type: 'string' }, metrics: { type: 'array', items: { type: 'string' } },
-            sampleCount: { type: 'integer' }, deletionCount: { type: 'integer' } }, required: ['batchId', 'metrics', 'sampleCount', 'deletionCount'] } }]
+        events: eventName.options.map(name => ({
+          name,
+          description: name === 'wellness.updated'
+            ? 'The phone uploaded a wellness estimate snapshot. Check get_sync_status for availability and freshness. No scores in the notification.'
+            : 'Health samples, deletions or estimates arrived. Optional metrics restrict notifications to matching samples and deletions. Use get_health_changes for details.',
+          delivery: ['webhook'],
+          inputSchema: z.toJSONSchema(name === 'wellness.updated' ? z.strictObject({}) : filters.strict(), { io: 'input' }),
+          payloadSchema: {
+            type: 'object',
+            properties: {
+              batchId: { type: 'string' }, metrics: { type: 'array', items: { type: 'string' } },
+              sampleCount: { type: 'integer' }, deletionCount: { type: 'integer' }, estimatesUpdated: { type: 'boolean' }
+            },
+            required: ['batchId', 'metrics', 'sampleCount', 'deletionCount'], additionalProperties: false
+          }
+        }))
       }));
       server.server.setRequestHandler('events/subscribe', { params: subscription }, async input => {
         if (!config.EVENT_SECRET_KEY) throw new ProtocolError(-32603, 'Event encryption is not configured');
-        const url = callbackURL(input.delivery.url, config.EVENT_CALLBACK_ORIGINS.split(',').map(value => value.trim()));
-        const types = [...new Set(input.arguments.metrics)].sort();
-        const id = createHash('sha256').update(JSON.stringify(['personal', url, input.name, types])).digest('hex');
-        try { await verifyCallback(url, input.delivery.secret, id, send); }
-        catch { throw new ProtocolError(-32027, 'CallbackEndpointError', { reason: 'challenge_failed' }); }
-        const lifetime = Math.max(60_000, Math.min(86_400_000, input.ttlMs ?? 86_400_000));
-        return store.subscribe(url, encryptSecret(input.delivery.secret, config.EVENT_SECRET_KEY), types, lifetime);
+        let url: string;
+        try { url = callbackURL(input.delivery.url, config.EVENT_CALLBACK_ORIGINS.split(',').map(value => value.trim())); }
+        catch { throw new ProtocolError(-32015, 'CallbackEndpointError', { reason: 'url_rejected' }); }
+        const types = input.name === 'health.updated' ? input.arguments.metrics : [];
+        const id = subscriptionId(url, types, input.name);
+        const key = createHash('sha256').update(id).update(input.delivery.secret).digest('hex');
+        const cache = verified.get(store) ?? new Map<string, number>();
+        if ((cache.get(key) ?? 0) <= Date.now()) {
+          try { await verifyCallback(url, input.delivery.secret, id, send); }
+          catch { throw new ProtocolError(-32015, 'CallbackEndpointError', { reason: 'challenge_failed' }); }
+          if (cache.size >= 128) cache.clear();
+          cache.set(key, Date.now() + 5 * 60_000);
+          verified.set(store, cache);
+        }
+        const lifetime = Math.min(86_400_000, input.ttlMs ?? 86_400_000);
+        return store.subscribe(url, encryptSecret(input.delivery.secret, config.EVENT_SECRET_KEY), types, lifetime, input.name);
       });
       server.server.setRequestHandler('events/unsubscribe', {
-        params: subscription.pick({ name: true, arguments: true }).extend({ delivery: z.object({ url: z.url(), mode: z.literal('webhook').optional() }) })
+        params: subscriptionIdentity.and(z.object({ delivery: z.object({ url: z.url(), mode: z.literal('webhook').optional() }) }))
       }, async input => {
-        const removed = await store.unsubscribe(new URL(input.delivery.url).toString(), input.arguments.metrics);
-        if (!removed) throw new ProtocolError(-32023, 'NotFound', { kind: 'subscription' });
+        const types = input.name === 'health.updated' ? input.arguments.metrics : [];
+        await store.unsubscribe(new URL(input.delivery.url).toString(), types, input.name);
         return {};
       });
     }

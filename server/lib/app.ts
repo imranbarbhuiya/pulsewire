@@ -35,7 +35,7 @@ export function createApp(store: Store, config: Config, defer: (task: Promise<un
             const body = payload.parse(JSON.parse(raw));
             if (body.samples.some(item => item.metadata?.test === 'true')) response = Response.json({ test: true });
             else {
-              const result = await store.ingest(id, createHash('sha256').update(raw).digest('hex'), body, Boolean(config.GROK_WEBHOOK_URL));
+              const result = await store.ingest(id, createHash('sha256').update(raw).digest('hex'), body, Boolean(config.GROK_WEBHOOK_URL), config.MCP_EVENTS_ENABLED === 'true');
               response = Response.json(result, { status: result.conflict ? 409 : 200 });
               if (!result.conflict) defer(dispatch(store, config, send));
             }

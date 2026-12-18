@@ -749,3 +749,122 @@ test('MCP OAuth 2.1 discovery, DCR, PKCE authorization code, MCP bearer auth and
   }));
   assert.equal(oldRefreshReplay.status, 400);
 });
+
+test('public discovery lists capabilities without exposing user data or secrets', async () => {
+  await ingest();
+  const discovery = new Request(config.PUBLIC_URL + '/.well-known/oauth-protected-resource/api/mcp');
+  const metadata = await (await app()(discovery)).json() as Record<string, unknown>;
+  assert.deepEqual(metadata.pulsewire_events, ['health.updated', 'wellness.updated']);
+  assert.equal(metadata.resource, config.PUBLIC_URL + '/api/mcp');
+  assert.deepEqual(Object.keys(metadata).sort(), ['authorization_servers', 'bearer_methods_supported',
+    'pulsewire_events', 'resource', 'scopes_supported']);
+  const off = createApp(store, { ...config, MCP_EVENTS_ENABLED: 'false' }, () => {}, noNetwork);
+  assert.deepEqual((await (await off(discovery)).json() as Record<string, unknown>).pulsewire_events, []);
+});
+
+test('mixed uploads deliver only matching metrics and counts, with a separate signed wellness notification', async () => {
+  const delivery = { mode: 'webhook', url: 'https://callback.example.invalid/mixed', secret: config.GROK_WEBHOOK_SECRET! };
+  let challenges = 0;
+  const handle = app(async (_url, options) => {
+    challenges++;
+    return Response.json({ challenge: JSON.parse(String(options?.body)).challenge });
+  });
+  const input = { name: 'health.updated', arguments: { metrics: ['Steps'] }, delivery };
+  const health = await rpcBody(await handle(rpc('events/subscribe', input)));
+  const wellnessInput = { name: 'wellness.updated', arguments: {}, delivery };
+  const wellness = await rpcBody(await handle(rpc('events/subscribe', wellnessInput)));
+  assert.ok(wellness.result.id);
+  assert.notEqual(health.result.id, wellness.result.id);
+  await handle(rpc('events/subscribe', wellnessInput));
+  assert.equal(challenges, 2);
+  await ingest(body('Heart Rate'), randomUUID(), false);
+  assert.deepEqual(await store.claim(), []);
+  const mixed = payload.parse({ ...body(), samples: [...body().samples, ...body('Heart Rate').samples],
+    deletedSamples: [{ type: 'Steps', id: randomUUID() }, { type: 'Sleep Analysis', id: randomUUID() }],
+    estimates: { algorithm: 'pulsewire-wellness-v4', calculatedAt: date, state: 'calibrating',
+      baselineDays: 3, context: ['private'], inputMetrics: ['Heart Rate'] } });
+  const batchId = randomUUID();
+  await ingest(mixed, batchId, false);
+  await ingest(mixed, batchId, false);
+  const sent: { body: string; headers: Headers }[] = [];
+  const send: typeof fetch = async (_url, options) => {
+    sent.push({ body: String(options?.body), headers: new Headers(options?.headers) });
+    return new Response(null, { status: 204 });
+  };
+  await dispatch(store, config, send);
+  assert.equal(sent.length, 2);
+  assert.equal(new Set(sent.map(item => item.headers.get('webhook-id'))).size, 2);
+  for (const item of sent) {
+    const event = JSON.parse(item.body);
+    assert.equal(item.headers.get('webhook-id'), event.eventId);
+    const timestamp = Number(item.headers.get('webhook-timestamp')) * 1000;
+    assert.equal(item.headers.get('webhook-signature'), signingHeaders(event.eventId, item.body, delivery.secret, timestamp)['webhook-signature']);
+    if (item.headers.get('x-mcp-subscription-id') === wellness.result.id) {
+      assert.equal(event.name, 'wellness.updated');
+      assert.deepEqual(event.data, { batchId, estimatesUpdated: true, metrics: [], sampleCount: 0, deletionCount: 0 });
+    } else {
+      assert.equal(item.headers.get('x-mcp-subscription-id'), health.result.id);
+      assert.equal(event.name, 'health.updated');
+      assert.deepEqual(event.data, { batchId, metrics: ['Steps'], sampleCount: 1, deletionCount: 1 });
+    }
+  }
+  const removed = await rpcBody(await handle(rpc('events/unsubscribe', { ...wellnessInput, delivery: { url: delivery.url } })));
+  assert.ok(removed.result);
+  const repeated = await rpcBody(await handle(rpc('events/unsubscribe', { ...wellnessInput, delivery: { url: delivery.url } })));
+  assert.equal(repeated.result.resultType, 'complete');
+  await ingest(mixed, randomUUID(), false);
+  assert.deepEqual((await store.claim()).map(row => row.target), [health.result.id]);
+});
+
+test('rejected callbacks and unknown filters never create broad subscriptions', async () => {
+  let attempted = 0;
+  const handle = app(async () => { attempted++; return Response.json({ challenge: 'wrong' }); });
+  const delivery = { mode: 'webhook', url: 'https://untrusted.example.invalid/hook', secret: config.GROK_WEBHOOK_SECRET! };
+  const input = { name: 'health.updated', arguments: {}, delivery };
+  const denied = await rpcBody(await handle(rpc('events/subscribe', input)));
+  assert.equal(denied.error.code, -32015);
+  delivery.url = 'https://callback.example.invalid/wrong';
+  const invalid = await rpcBody(await handle(rpc('events/subscribe', { ...input, arguments: { metric: 'Steps' } })));
+  assert.ok(invalid.error);
+  assert.equal(attempted, 0);
+  const wrong = await rpcBody(await handle(rpc('events/subscribe', input)));
+  assert.equal(wrong.error.code, -32015);
+  assert.equal(attempted, 1);
+  assert.equal(driver.exec('SELECT * FROM subscriptions').length, 0);
+});
+
+test('expired subscriptions and disabled event periods do not replay on reactivation', async () => {
+  const url = 'https://callback.example.invalid/reactivation';
+  await store.subscribe(url, 'secret', [], 60_000);
+  await ingest(body(), randomUUID(), false);
+  driver.exec('UPDATE subscriptions SET expires_at_ms = 0');
+  await store.subscribe(url, 'new-secret', [], 60_000);
+  await store.ingest(randomUUID(), 'digest', body(), false, false);
+  assert.deepEqual(await store.claim(), []);
+});
+
+test('MCP Events are discoverable to Streamable HTTP clients and through the modern catalog', async () => {
+  const handle = app();
+  const initialized = await rpcBody(await handle(rpc('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' }
+  }, false)));
+  assert.ok(initialized.result.capabilities.events);
+  for (const modern of [true, false]) {
+    const listed = await rpcBody(await handle(rpc('events/list', {}, modern)));
+    assert.deepEqual(listed.result.events.map((event: { name: string }) => event.name), ['health.updated', 'wellness.updated']);
+  }
+});
+
+test('existing health subscriptions survive schema migration without broadening their scope', async () => {
+  const url = 'https://callback.example.invalid/migration';
+  const existing = await store.subscribe(url, 'secret', ['Steps'], 60_000);
+  db.exec('ALTER TABLE subscriptions DROP COLUMN event_name');
+  store.init();
+  store.init();
+  await ingest(body('Heart Rate'), randomUUID(), false);
+  await ingest(body('Steps'), randomUUID(), false);
+  const items = await store.claim();
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.target, existing.id);
+  assert.equal(items[0]?.event.name, 'health.updated');
+});

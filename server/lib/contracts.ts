@@ -123,12 +123,17 @@ export const healthNotesQuery = z.object({
   limit: z.number().int().min(1).max(200).default(50)
 }).refine(value => !value.from || !value.to || Date.parse(value.to) >= Date.parse(value.from), 'Invalid date range');
 export type HealthNotesQuery = z.infer<typeof healthNotesQuery>;
-export const subscription = z.object({
-  name: z.literal('health.updated'), arguments: filters.default({ metrics: [] }),
+export const eventName = z.enum(['health.updated', 'wellness.updated']);
+export type EventName = z.infer<typeof eventName>;
+export const subscriptionIdentity = z.discriminatedUnion('name', [
+  z.object({ name: z.literal('health.updated'), arguments: filters.strict().default({ metrics: [] }) }),
+  z.object({ name: z.literal('wellness.updated'), arguments: z.strictObject({}).default({}) })
+]);
+export const subscription = subscriptionIdentity.and(z.object({
   delivery: z.object({ mode: z.literal('webhook'), url: z.url(),
     secret: z.string().regex(/^whsec_[A-Za-z0-9+/]+={0,2}$/).refine(value => {
       const bytes = Buffer.from(value.slice(6), 'base64');
       return bytes.length >= 24 && bytes.length <= 64 && bytes.toString('base64') === value.slice(6);
     }) }),
   cursor: z.null().optional(), ttlMs: z.number().int().positive().nullable().optional()
-});
+}));
