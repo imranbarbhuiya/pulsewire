@@ -1,15 +1,24 @@
 # Pulsewire
 
-Pulsewire estimates stress and energy on your iPhone using Apple Health readings you select. You can use it privately, share an expiring Slack status, or send selected samples and scores to an HTTPS webhook. An optional single-user Cloudflare Worker stores uploads and exposes MCP tools and notifications. The app uses Swift 6 and Apple frameworks on iOS 27. No account, third-party SDK, analytics, or HealthKit writes are required. MIT licensed.
+Pulsewire turns the Apple Health readings you select into a daily report on sleep, recovery, activity, stress and energy. You can use it privately, share an expiring Slack status, or send selected samples and scores to an HTTPS webhook. An optional single-user Cloudflare Worker stores uploads and exposes MCP tools and notifications. The app uses Swift 6 and Apple frameworks on iOS 27. No account, third-party SDK, analytics, or HealthKit writes are required. MIT licensed.
 
 ## Use
 
-1. Open **Status → Explore a Sample Day** to try the calculator with fictional readings. The example never enters the local report cache, Slack, or the webhook queue.
-2. Open **Metrics → Select Stress & Energy Metrics** or choose individual metrics. Tap **Review Health Access** to request read-only access. Existing permissions are managed in Health. iOS keeps read permissions private, so an empty result can mean missing readings or missing access.
-3. In **Status**, tap **Refresh on This iPhone**. You can inspect the score breakdown and tap a 15-minute block to see its time and classification. Set your sleep goal in **Settings**.
-4. Sharing is optional. With a destination configured, **Sync Now** replaces local refresh and enables background sync. **Sync Health Now** is also available in Shortcuts. A webhook receives readable history for *all selected metrics* as well as the estimate snapshot. Review the selection before saving a connection.
+1. Open **Today → Explore Sample Data** to try 60 days of fictional readings before granting Health access. The example uses the same calculations and never enters the local cache, journal or sync queue.
+2. Open **Settings → Health Metrics**. Choose individual metrics or use the stress and energy preset if available. Tap **Review Health Access** to grant read-only access. Manage existing permissions in Health. iOS keeps these permissions private, so missing readings can also mean missing access.
+3. Tap **Refresh on This iPhone** on Today. Open a ring for details, inspect the stress and energy breakdown or tap a 15-minute block. **Settings → Data Coverage** shows the latest reading for each selected metric.
+4. Sharing is optional. With a destination configured, **Sync Now** replaces local refresh and enables background sync. **Sync Health Now** is also available in Shortcuts. A webhook receives readable history for *all selected metrics* as well as the original stress and energy snapshot. Review the selection before saving a connection.
 
-The latest local report includes the comparisons, timeline, and energy breakdown. The app stores it in a protected file excluded from backups and clears it when the metric selection changes. These additional details stay on the phone. Configured webhook uploads still include the selected raw measurements. Without a destination, refresh is manual.
+## Daily report
+
+The iPhone rebuilds a rolling report from up to 61 days of readable samples on each refresh. Edits, deletions and changes to available history can revise past scores. Early days may have too little history for a baseline. Missing readings leave gaps. The protected report file is excluded from backups and cleared when the metric selection changes. Without a destination, refresh is manual.
+
+- **Recovery & vitals** estimates morning recovery from main sleep, overnight HRV, sleeping heart rate and the recent HRV trend. A score needs sleep and at least one heart signal with seven earlier days from the same source. Resting heart rate can substitute for sleeping heart rate. HRV methods stay separate. Tap any measurement to see its history. Personal ranges describe your readings and have no diagnostic meaning. The existing readiness estimate in the stress and energy breakdown includes a weekly comparison and can differ from morning recovery.
+- **Sleep** groups overlapping sleep records by source and wake day. Performance gives 85% weight to time asleep against your goal and 15% to continuity. A gap can reduce continuity without an explicit awake sample. Check the night selector if your latest night is incomplete. Set a wake time to see a sleep start based on your goal, seven days of shortfalls, recent strain and naps. Allow extra time to fall asleep. **Sleep & Reminders** can schedule a single silent reminder 30 minutes before this start. Reschedule after changing the plan.
+- **Fitness** estimates cardio strain from heart rate reserve and observed time at effort on a logarithmic 0–21 scale. It skips long gaps. Recorded workout effort can substitute when heart rate coverage is low. Five zones begin at 50%, 60%, 70%, 80% and 90% of estimated reserve. The personal range uses at least seven scored days in the previous four weeks and adjusts for available recovery. Strength work and sparse sampling can leave effort understated.
+- **Insights** compares 7 or 30 days with the preceding period. Open a row for up to 60 days of values. **Journal & habits** works independently of Health access. Save a mood, note or custom habit, edit a day, or erase the journal. Comparisons require at least five explicit yes days and five no days with next-morning recovery. Skipped answers are excluded. A difference in averages cannot establish cause and effect.
+- **Review my day** lists the observations used by an optional on-device recap. On supported iPhones, tap to generate it with Apple Intelligence. Check the observations for accuracy. Journal content never enters this prompt, sync, widgets, or backups.
+- **Settings → Widget & Watch** is off by default. Enabling it sends only sleep performance, morning recovery, cardio strain and the refresh timestamp to a protected App Group file for the widget and the paired Watch via Watch Connectivity. The Watch relies on iPhone refreshes. Scores expire at local midnight and may remain visible until the widget refreshes or the Watch reconnects. Consider Lock Screen visibility before enabling.
 
 Supported metrics: sleep stages, heart rate, resting heart rate, heart rate variability (SDNN and RMSSD), walking heart rate average, heart rate recovery (1-min), VO2 max, blood oxygen, sleeping wrist temperature, respiratory rate, breathing disturbances, steps, active energy, exercise minutes, workouts, workout effort (manual and estimated), time in daylight, and mindful minutes.
 
@@ -20,7 +29,7 @@ Everything runs on your iPhone. An Apple Watch or other Health source supplies t
 1. Reuse your existing Slack app's **User OAuth Token** (`xoxp-`), or create a personal Slack app with the user scopes `users.profile:read` and `users.profile:write`. A bot token cannot update a user's status. Reinstall the Slack app in your workspace if you add scopes. [Slack API requirements](https://docs.slack.dev/reference/methods/users.profile.set/).
 2. Enter the token privately in Pulsewire Settings, enable Update Slack Automatically, then Save Slack Settings. With no webhook this selects the core sleep, heart, HRV and activity metrics. With a webhook it preserves the existing selection. Review the read-only Health request. The token stays in the device-only Keychain.
 3. Disconnect any competing status integration and clear its existing status. Pulsewire preserves an active status that it did not publish.
-4. Tap Sync Now. Existing Health history can populate the baseline immediately; otherwise the Status screen shows calibration progress. Enable sleep, heart rate, resting heart rate, HRV and activity/workout metrics for both estimates. Review Health Access after updating; existing installations keep their metric selections.
+4. Tap Sync Now. Existing Health history can populate the baseline immediately; otherwise Today shows calibration progress. Enable sleep, heart rate, resting heart rate, HRV and activity/workout metrics for both estimates. Review Health Access after updating; existing installations keep their metric selections.
 
 A published status looks like `Stress ~62 · Energy ~48 (est.)`. Slack uses the earliest expiry of the displayed scores. Unavailable scores display `—` and recent activity displays `Stress Active`. The app leaves active manual statuses alone.
 
@@ -145,7 +154,7 @@ This implementation advertises no poll, stream, or cursor replay support (`curso
 
 ## Build and test
 
-Install Xcode 27 and an iOS 27 simulator runtime in Xcode Settings → Components, then:
+Install Xcode 27 with the watchOS 27 SDK and an iOS 27 simulator runtime in Xcode Settings → Components, then:
 
 ```sh
 brew install xcodegen
@@ -171,8 +180,8 @@ GitHub Actions uses the [Xcode 27 runner](https://github.com/actions/runner-imag
 
 Create **Config/Local.xcconfig** (gitignored) with your own `TEAM_ID` and `BUNDLE_ID`. The tracked configs contain only a placeholder bundle identifier and blank team. Never commit your signing identifiers, tokens, real webhook URLs, or Health data.
 
-Select your team and automatic signing in Xcode. Register the matching app identifier with HealthKit and background delivery enabled. Use a paid Apple Developer membership and create the matching App Store Connect app for TestFlight. Archive for Any iOS Device in Release, then distribute through Organizer to App Store Connect. Complete the required privacy, encryption, and beta testing information there.
+Select your team and automatic signing in Xcode. Register the app identifier with HealthKit and background delivery enabled. Also provision the widget (append `.widget`) and Watch app (append `.watchkitapp`). Enable the same App Group, `group.$(BUNDLE_ID)` with your bundle ID substituted, for the iPhone and widget targets. Use a paid Apple Developer membership and create the matching App Store Connect app for TestFlight. Archive for Any iOS Device in Release, then distribute through Organizer to App Store Connect. Complete the required privacy, encryption, and beta testing information there.
 
-Before distributing, verify Health permission prompts, real sample and deletion delivery, background relaunch, locked-device recovery, the Shortcuts intent, live Slack authorization/status updates, VoiceOver, and haptics on your own iOS 27 iPhone. Simulator tests cannot prove device HealthKit background behavior or signing/upload readiness.
+Before distributing, verify Health permission prompts, real sample and deletion delivery, background relaunch, locked-device recovery, the Shortcuts intent, live Slack authorization/status updates, VoiceOver, and haptics on your own iOS 27 iPhone. Test the widget and paired Watch with sharing on and off, confirm reminder delivery, and check the optional recap with Apple Intelligence available and unavailable. Simulator tests cannot prove device HealthKit background behavior or signing/upload readiness.
 
 See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](.github/SECURITY.md), and [LICENSE](LICENSE).

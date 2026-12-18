@@ -92,6 +92,7 @@ enum WellnessCalculator {
         let value: Double
         let source: String
         let motion: String?
+        var activityType: UInt? = nil
     }
 
     private struct Sleep {
@@ -833,19 +834,19 @@ enum WellnessCalculator {
         return angle * 24.0 / (2.0 * .pi)
     }
 
-    private static func median(_ values: [Double]) -> Double {
+    static func median(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return 0 }
         let sorted = values.sorted()
         let middle = sorted.count / 2
         return sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
     }
 
-    private static func deviation(_ value: Double, from baseline: [Double], floor: Double) -> Double {
+    static func deviation(_ value: Double, from baseline: [Double], floor: Double) -> Double {
         let center = median(baseline)
         let spread = max(floor, 1.4826 * median(baseline.map { abs($0 - center) }))
         return min(3, max(-3, (value - center) / spread))
     }
 
-    private static func clamp(_ value: Double) -> Double { min(100, max(0, value)) }
+    static func clamp(_ value: Double) -> Double { min(100, max(0, value)) }
     private static func round1(_ value: Double) -> Double { (value * 10).rounded() / 10 }
 }

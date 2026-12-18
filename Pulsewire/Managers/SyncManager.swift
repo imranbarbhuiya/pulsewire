@@ -294,7 +294,8 @@ final class SyncManager {
             }
 
             var slackError: (any Error)?
-            if settings.slackEnabled, settings.enabledMetrics == selected {
+            guard settings.endpoint == endpoint, settings.enabledMetrics == selected else { throw CancellationError() }
+            if settings.slackEnabled {
                 syncProgress = "Updating Slack…"
                 do { try await SlackSyncManager.shared.update(snapshot) }
                 catch { slackError = error }
@@ -328,7 +329,8 @@ final class SyncManager {
                 BackgroundSyncScheduler.scheduleProcessing(earliest: 5 * 60)
                 BackgroundSyncScheduler.scheduleRefresh()
             }
-            let logMessage = locked ? "Deferred (iPhone locked)" : (error is CancellationError ? "Background window expired; rescheduled" : error.localizedDescription)
+            let cancelled = trigger.isBackground ? "Background sync cancelled and rescheduled" : "Sync cancelled"
+            let logMessage = locked ? "Deferred (iPhone locked)" : (error is CancellationError ? cancelled : error.localizedDescription)
             recordLog(trigger: trigger, succeeded: false, changes: count, durationMs: durationMs, message: logMessage)
             if trigger.isBackground && (locked || error is CancellationError) {
                 if settings.lastSyncDate == nil {
@@ -369,17 +371,19 @@ final class SyncManager {
         let readings = try await HealthKitManager.shared.estimateReadings()
         let sleepGoal = AppSettings.shared.sleepGoal
         let result = await Task.detached(priority: .utility) {
-            WellnessCalculator.report(readings: readings, sleepGoal: sleepGoal)
+            DailyHistory.report(readings: readings, now: .now, goal: sleepGoal)
         }.value
         try Task.checkCancellation()
         guard selected == AppSettings.shared.enabledMetrics else { throw CancellationError() }
         report = result
         writeProtected(result, to: estimatesFile)
+        if self === Self.shared { SummarySharing.shared.publish(result) }
         return result
     }
 
     func clearReport() {
         report = nil
+        if self === Self.shared { SummarySharing.shared.publish(nil) }
         try? FileManager.default.removeItem(at: estimatesFile)
     }
 

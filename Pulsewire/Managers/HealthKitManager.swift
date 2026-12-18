@@ -78,7 +78,7 @@ final class HealthKitManager {
         let predicate = HKQuery.predicateForSamples(withStart: now.addingTimeInterval(-Double(WellnessCalculator.lookbackDays) * 86_400), end: now, options: .strictStartDate)
         let recentActivityCutoff = now.addingTimeInterval(-48 * 3600)
         // Historical steps and exercise retain their timing for the inactive HRV baseline.
-        let metricsToQuery = enabledMetrics.filter { WellnessCalculator.usedMetrics.contains($0) }
+        let metricsToQuery = enabledMetrics
         var allReadings: [WellnessCalculator.Reading] = []
         for metric in metricsToQuery {
             try Task.checkCancellation()
@@ -122,7 +122,7 @@ final class HealthKitManager {
                     motion = context.intValue == 1 ? "sedentary" : context.intValue == 2 ? "active" : "unknown"
                 }
             } else if let categorySample = sample as? HKCategorySample {
-                value = Double(categorySample.value)
+                value = metric == .mindfulMinutes ? sample.endDate.timeIntervalSince(sample.startDate) / 60 : Double(categorySample.value)
             } else if let workout = sample as? HKWorkout {
                 value = workout.duration / 60.0
             } else {
@@ -135,7 +135,7 @@ final class HealthKitManager {
                 dailyTotals[DayBucket(source: source, day: day), default: 0] += value
             } else {
                 readings.append(.init(metric: metric, date: sample.startDate, end: sample.endDate,
-                    value: value, source: source, motion: motion))
+                    value: value, source: source, motion: motion, activityType: (sample as? HKWorkout)?.workoutActivityType.rawValue))
             }
         }
         for (bucket, total) in dailyTotals {

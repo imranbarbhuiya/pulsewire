@@ -1,7 +1,7 @@
 import Foundation
 import HealthKit
 
-enum HealthMetric: String, CaseIterable, Identifiable, Sendable {
+enum HealthMetric: String, CaseIterable, Identifiable, Sendable, Codable {
     case sleepAnalysis = "Sleep Analysis"
     case heartRate = "Heart Rate"
     case restingHeartRate = "Resting Heart Rate"
