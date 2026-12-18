@@ -66,7 +66,7 @@
         <div class="intro">
           <div class="platform"><span class="health-icon"><svg><use href="#heart"/></svg></span>Built for Apple Health</div>
           <h1 id="hero-title">Know your<br>rhythm<span>.</span></h1>
-          <p>Turn your Apple Health data into a daily picture of sleep, recovery, strain, stress, and energy. Right on your iPhone.</p>
+          <p>See sleep, recovery, strain, stress and energy in one daily report, right on your iPhone.</p>
           <div class="hero-actions">
             <a class="pill blue" href="#tour">Explore the app <svg class="down"><use href="#arrow"/></svg></a>
             <a href="/assets/tour.mp4" class="watch" data-open="video-tour"><span><svg><use href="#play"/></svg></span>Watch tour <small>0:15</small></a>
@@ -123,21 +123,27 @@
           <h2 id="tour-title">Your day, <br>in detail<span>.</span></h2>
           <div class="chapters">
             <h3><button aria-expanded="true" aria-controls="today-info" data-screen="today"><svg><use href="#sun"/></svg>Today<svg class="toggle"><use href="#plus"/></svg></button></h3>
-            <p id="today-info">See your sleep, recovery and strain together. Tap a score to see how your readings shaped it, and check when stress and energy were last estimated.</p>
+            <p id="today-info">See sleep, recovery and strain together. Check which readings shaped your scores and when they last changed.</p>
             <h3><button aria-expanded="false" aria-controls="sleep-info" data-screen="sleep"><svg><use href="#moon"/></svg>Sleep<svg class="toggle"><use href="#plus"/></svg></button></h3>
-            <p id="sleep-info" hidden>Trace the stages of last night’s sleep. Set a wake time and see a bedtime based on your sleep goal, recent shortfalls, naps and activity.</p>
+            <p id="sleep-info" hidden>Trace last night’s sleep stages. Plan bedtime around your wake time, sleep goal, recent shortfalls, naps and activity.</p>
             <h3><button aria-expanded="false" aria-controls="fitness-info" data-screen="fitness"><svg><use href="#bolt"/></svg>Fitness<svg class="toggle"><use href="#plus"/></svg></button></h3>
-            <p id="fitness-info" hidden>Compare cardiovascular strain with your personal range. Open a workout to see time in heart rate zones and how your heart rate recovered.</p>
+            <p id="fitness-info" hidden>Compare strain with your personal range. Check your heart rate zones and how your heart rate recovered after a workout.</p>
             <h3><button aria-expanded="false" aria-controls="insights-info" data-screen="insights"><svg><use href="#trend"/></svg>Insights<svg class="toggle"><use href="#plus"/></svg></button></h3>
-            <p id="insights-info" hidden>Compare a week or a month with the previous period. Record habits in your private journal and see which ones tend to go with higher recovery the next morning.</p>
+            <p id="insights-info" hidden>Compare weeks or months. Log habits in your private journal and see how they relate to next-day recovery.</p>
           </div>
         </div>
         <div class="demo" data-view="today">
           <svg id="contours" aria-hidden="true" viewBox="-420 -420 840 840"></svg>
           <div class="phone-frame">
             <img id="screen" src="/assets/today.png" width="402" height="874" loading="lazy" alt="Today sample showing sleep at 92%, recovery at 85% and strain at 10.3">
+            <div class="phone-tabs" role="group" aria-label="Change the iPhone preview">
+              <button aria-label="Preview Today" aria-pressed="true" data-screen="today"></button>
+              <button aria-label="Preview Sleep" aria-pressed="false" data-screen="sleep"></button>
+              <button aria-label="Preview Fitness" aria-pressed="false" data-screen="fitness"></button>
+              <button aria-label="Preview Insights" aria-pressed="false" data-screen="insights"></button>
+            </div>
           </div>
-          <span class="demo-note">Pulsewire on iPhone · Sample data</span>
+          <span class="demo-note">Sample data · Try the tabs on the phone</span>
         </div>
       </div>
     </section>
@@ -166,7 +172,7 @@
           </div>
           <div aria-live="polite" id="explanation">
             <h4>On your iPhone by default</h4>
-            <p>Your personal report and journal stay on your iPhone. Health access is read-only. Your journal stays private even when you turn on sharing.</p>
+            <p>Pulsewire reads the Apple Health categories you choose. Your daily report stays on your iPhone by default. Your journal stays there even when you turn on sharing.</p>
           </div>
         </div>
       </div>

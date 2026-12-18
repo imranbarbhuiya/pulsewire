@@ -1,7 +1,5 @@
 # Pulsewire
 
-[Explore the product at getpulsewire.com](https://getpulsewire.com/)
-
 See how you slept, how hard you trained, and how your stress and energy change through the day. Pulsewire calculates personal estimates on your iPhone from the Apple Health readings you choose.
 
 | Today | Sleep | Fitness | Insights |
@@ -24,5 +22,6 @@ No account or server is required. Health access is read-only. The journal stays 
 - [Assistants, MCP Events and the optional Cloudflare receiver](docs/assistants.md)
 - [Slack, webhook sync and payloads](docs/sharing.md)
 - [Build, test and signing](docs/building.md)
+- [Website setup](website/README.md)
 
 [Privacy policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [MIT license](LICENSE)

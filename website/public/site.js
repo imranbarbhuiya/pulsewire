@@ -27,7 +27,7 @@ function animateIn(element) {
     { duration: 230, easing: 'cubic-bezier(.22, 1, .36, 1)' });
 }
 
-async function showPortrait(phase) {
+function showPortrait(phase) {
   art.dataset.phase = phase;
   let next = $('[data-portrait="' + phase + '"]');
   if (!next) {
@@ -40,9 +40,13 @@ async function showPortrait(phase) {
     next.src = '/assets/' + phase + '.webp';
     $('.portraits').append(next);
   }
-  try { await next.decode(); } catch { return; }
-  if (phase !== art.dataset.phase) return;
-  for (const portrait of $$('.portrait')) portrait.classList.toggle('current', portrait === next);
+  // A resize can replace a srcset candidate mid-decode. Follow the image's actual load.
+  const reveal = () => {
+    if (phase !== art.dataset.phase) return;
+    for (const portrait of $$('.portrait')) portrait.classList.toggle('current', portrait === next);
+  };
+  if (next.complete && next.naturalWidth) reveal();
+  else next.onload = reveal;
 }
 
 function placeCursor(index) {
@@ -61,7 +65,7 @@ function sizeTrace() {
   const width = trace.clientWidth;
   if (!width) return;
   trace.replaceChildren();
-  const count = Math.round(width / 5.2);
+  const count = Math.max(1, Math.round(width / 5.2));
   bars = Array.from({ length: count + 1 }, (_, i) => {
     const half = amplitude(i / count);
     const bar = draw(trace, 'M' + (i * 1000 / count) + ' ' + (40 - half) + 'v' + half * 2);
@@ -104,9 +108,11 @@ function playbackState(playing) {
 }
 
 function pauseDay() {
+  if (!timer) return;
   clearTimeout(timer);
   timer = undefined;
   playbackState(false);
+  output.value = scrub.getAttribute('aria-valuetext');
 }
 
 function playStep(index) {
@@ -147,30 +153,37 @@ const alts = {
   insights: 'Weekly comparisons of recovery, sleep, strain, steps and exercise time'
 };
 const chapters = $$('.chapters button');
+const phoneTabs = $$('.phone-tabs button');
+const mobileLayout = matchMedia('(max-width: 760px)');
+function selectChapter(button, collapsible = false) {
+  const name = button.dataset.screen;
+  const expand = !collapsible || button.getAttribute('aria-expanded') !== 'true';
+  for (const other of chapters) {
+    const current = other.dataset.screen === name && expand;
+    other.setAttribute('aria-expanded', current);
+    document.getElementById(other.getAttribute('aria-controls')).hidden = !current;
+  }
+  if (name !== $('.demo').dataset.view) {
+    $('.demo').dataset.view = name;
+    for (const tab of phoneTabs) tab.setAttribute('aria-pressed', tab.dataset.screen === name);
+    screen.alt = alts[name];
+    screen.src = '/assets/' + name + '.png';
+    animateIn(screen);
+  }
+}
 for (const button of chapters) {
-  button.addEventListener('click', () => {
-    const name = button.dataset.screen;
-    const expand = button.getAttribute('aria-expanded') !== 'true';
-    for (const other of chapters) {
-      const current = other === button && expand;
-      other.setAttribute('aria-expanded', current);
-      document.getElementById(other.getAttribute('aria-controls')).hidden = !current;
-    }
-    if (name !== $('.demo').dataset.view) {
-      $('.demo').dataset.view = name;
-      screen.alt = alts[name];
-      screen.src = '/assets/' + name + '.png';
-      animateIn(screen);
-    }
-  });
+  button.addEventListener('click', () => selectChapter(button, !mobileLayout.matches));
+}
+for (const tab of phoneTabs) {
+  tab.addEventListener('click', () => selectChapter(tab));
 }
 
 const destinations = {
   phone: [$('#explanation h4').textContent, $('#explanation p').textContent],
   watch: ['A small daily summary', 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.'],
-  chat: ['Just stress and energy', 'Only your stress and energy estimates go into your Slack status, with a color emoji and an expiry. People who can see your status can see the estimates. Slack receives no raw Health readings.'],
-  link: ['A destination you approve', 'Review the exact address, selected readings, history and score summaries before allowing automatic uploads. Adding a metric pauses uploads for review. Disconnecting leaves previous uploads on the server.'],
-  spark: ['Full access to the receiver', 'An authorized assistant can read all retained uploads and estimates, read and write receiver notes, and subscribe to enabled events. Connect only assistants you trust. Your iPhone journal stays private.']
+  chat: ['Only stress and energy', 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.'],
+  link: ['A destination you approve', 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.'],
+  spark: ['Full access to the receiver', 'An authorized assistant can read all stored uploads and estimates, read and write receiver notes, and subscribe to enabled events. Connect only assistants you trust. Your iPhone journal stays private.']
 };
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
@@ -220,7 +233,18 @@ function menuState(open) {
   menu.querySelector('use').setAttribute('href', open ? '#close' : '#menu');
   $('#links').classList.toggle('open', open);
 }
-menu.addEventListener('click', () => menuState(!$('#links').classList.contains('open')));
+menu.addEventListener('click', event => {
+  const open = !$('#links').classList.contains('open');
+  menuState(open);
+  if (open && event.detail === 0) $('#links a').focus();
+});
+document.addEventListener('focusin', event => {
+  if (!event.target.closest('.mast') && $('#links').classList.contains('open')) menuState(false);
+});
+mobileLayout.addEventListener('change', () => {
+  menuState(false);
+  if (mobileLayout.matches) selectChapter($('.phone-tabs [aria-pressed=true]'));
+});
 document.addEventListener('click', event => {
   if (!menu.contains(event.target)) menuState(false);
 });
