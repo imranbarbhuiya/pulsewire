@@ -22,5 +22,6 @@ No account or server is required. Health access is read-only. The journal stays 
 - [Assistants, MCP Events and the optional Cloudflare receiver](docs/assistants.md)
 - [Slack, webhook sync and payloads](docs/sharing.md)
 - [Build, test and signing](docs/building.md)
+- [Website setup](website/README.md)
 
 [Privacy policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [MIT license](LICENSE)

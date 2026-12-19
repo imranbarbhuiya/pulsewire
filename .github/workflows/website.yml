@@ -1,0 +1,27 @@
+name: Website
+
+on:
+  pull_request:
+    paths:
+      - website/**
+      - PRIVACY.md
+      - .github/workflows/website.yml
+  push:
+    branches: [main]
+    paths:
+      - website/**
+      - PRIVACY.md
+      - .github/workflows/website.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test
+        working-directory: website

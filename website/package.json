@@ -1,0 +1,10 @@
+{
+  "name": "getpulsewire",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.mjs",
+    "dev": "bun run build && bun serve.mjs",
+    "test": "bun test"
+  }
+}
