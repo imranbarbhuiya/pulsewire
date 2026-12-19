@@ -10,6 +10,9 @@ const trace = $('#trace');
 const output = $('#day-value');
 const time = $('#time');
 const screen = $('#screen');
+const quietEgg = $('#quiet-egg');
+const eggToast = $('#egg-toast');
+const privacyLock = $('#privacy-lock');
 let timer;
 let bars = [];
 
@@ -100,6 +103,10 @@ function setSample(index) {
   // Announce manual jumps, without reading out a new value every tick during playback.
   if (!timer) output.value = description;
   placeCursor(index);
+  const quiet = index === 8;
+  if (quiet) art.dataset.egg = 'quiet';
+  else if (art.dataset.egg === 'quiet') art.removeAttribute('data-egg');
+  quietEgg.setAttribute('aria-hidden', String(!quiet));
 }
 
 function playbackState(playing) {
@@ -145,6 +152,46 @@ new IntersectionObserver(([entry]) => {
 }).observe($('.hero'));
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseDay(); });
 setSample(scrub.valueAsNumber);
+
+// Small local-first signatures stay optional, time-limited and announced to assistive technology.
+let brandClicks = 0;
+let brandClickTimer;
+let eggTimer;
+function showEgg(kind, message) {
+  document.body.dataset.egg = kind;
+  eggToast.textContent = message;
+  eggToast.setAttribute('aria-hidden', 'false');
+  privacyLock?.setAttribute('aria-pressed', String(kind === 'vault'));
+  clearTimeout(eggTimer);
+  eggTimer = setTimeout(() => {
+    document.body.removeAttribute('data-egg');
+    eggToast.setAttribute('aria-hidden', 'true');
+    privacyLock?.setAttribute('aria-pressed', 'false');
+  }, 3200);
+}
+for (const brand of $$('.brand')) {
+  brand.addEventListener('click', event => {
+    const keyboardActivation = event.detail === 0;
+    brandClicks += 1;
+    clearTimeout(brandClickTimer);
+    brandClickTimer = setTimeout(() => { brandClicks = 0; }, 900);
+    if (keyboardActivation || brandClicks > 1) event.preventDefault();
+    if (brandClicks < 4) return;
+    event.preventDefault();
+    brandClicks = 0;
+    showEgg('signal', 'Local-first, by design.');
+  });
+}
+privacyLock?.addEventListener('click', () => {
+  if (document.body.dataset.egg === 'vault') {
+    document.body.removeAttribute('data-egg');
+    eggToast.setAttribute('aria-hidden', 'true');
+    privacyLock.setAttribute('aria-pressed', 'false');
+    clearTimeout(eggTimer);
+    return;
+  }
+  showEgg('vault', 'Local vault sealed. Nothing left this iPhone.');
+});
 
 // The accordion and phone stay in sync even when someone switches quickly over a slow connection.
 const alts = {

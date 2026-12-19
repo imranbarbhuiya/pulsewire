@@ -81,6 +81,7 @@
           <div class="portraits">
             <img class="portrait current" data-portrait="run" src="/assets/run-v2.webp" srcset="/assets/run-v2-sm.webp 810w, /assets/run-v2.webp 1536w" sizes="(max-width: 760px) 100vw, 61vw" width="1536" height="1024" fetchpriority="high" alt="">
           </div>
+          <div class="quiet-egg" id="quiet-egg" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"><svg><use href="#moon"/></svg><span>Quiet is part of the signal</span></div>
           <div class="readout pulse-data">
             <div class="glass">
               <div class="metric"><svg><use href="#heart"/></svg><span>Heart rate</span></div>
@@ -161,7 +162,7 @@
           <div class="privacy-proof"><span></span><strong>Calculated on this iPhone</strong><small>No account required</small></div>
         </div>
         <div class="destinations">
-          <div class="destinations-heading"><div><span class="section-kicker">Privacy map</span><h3>What leaves your iPhone?</h3></div><span class="privacy-lock"><svg><use href="#lock"/></svg>Private by default</span></div>
+          <div class="destinations-heading"><div><span class="section-kicker">Privacy map</span><h3>What leaves your iPhone?</h3></div><button class="privacy-lock" id="privacy-lock" type="button" aria-label="Privacy status" aria-pressed="false" title="Privacy status"><svg><use href="#lock"/></svg>Private by default</button></div>
           <p class="destinations-lede">Choose a destination to see the boundary, the payload and the moment sharing begins.</p>
           <div class="choices" role="group" aria-label="View what each destination can receive">
             <button aria-pressed="true" data-destination="phone"><span class="destination-mark"><svg><use href="#iphone-pro"/></svg></span><span><strong>iPhone</strong><small>Stays here</small></span></button>
@@ -259,5 +260,6 @@
     </video>
     <a href="#tour" class="tour-link">Explore the screens <svg><use href="#arrow"/></svg></a>
   </dialog>
+  <div class="egg-toast" id="egg-toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"></div>
 </body>
 </html>

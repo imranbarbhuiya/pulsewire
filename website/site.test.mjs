@@ -60,6 +60,18 @@ test('all local pages, fragments, controls and media resolve from the built site
   }
 });
 
+test('privacy Easter eggs expose accessible status and reduced-motion hooks', async () => {
+  const html = await request('/').text();
+  expect(html).toContain('id="quiet-egg" role="status" aria-live="polite"');
+  expect(html).toContain('id="egg-toast" role="status" aria-live="polite"');
+  expect(html).toContain('id="privacy-lock" type="button" aria-label="Privacy status"');
+  const script = await Bun.file(join(import.meta.dir, 'public', 'site.js')).text();
+  const styles = await Bun.file(join(import.meta.dir, 'public', 'site.css')).text();
+  expect(script).toContain('const keyboardActivation = event.detail === 0;');
+  expect(script).toContain("showEgg('vault', 'Local vault sealed. Nothing left this iPhone.')");
+  expect(styles).toContain('@media (prefers-reduced-motion: reduce)');
+});
+
 test('sample day visits each phase, wraps at midnight and has valid values at every step', () => {
   expect(stops.map(index => sample(index).phase)).toEqual(['sleep', 'wake', 'run', 'rest']);
   expect(sample(0)).toEqual(sample(end));
