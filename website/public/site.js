@@ -36,8 +36,9 @@ function showPortrait(phase) {
     next.className = 'portrait';
     next.alt = '';
     next.sizes = $('.portrait').sizes;
-    next.srcset = '/assets/' + phase + '-sm.webp 810w, /assets/' + phase + '.webp 1536w';
-    next.src = '/assets/' + phase + '.webp';
+    const imageBase = phase === 'run' ? 'run-v2' : phase;
+    next.srcset = '/assets/' + imageBase + '-sm.webp 810w, /assets/' + imageBase + '.webp 1536w';
+    next.src = '/assets/' + imageBase + '.webp';
     $('.portraits').append(next);
   }
   // A resize can replace a srcset candidate mid-decode. Follow the image's actual load.
@@ -179,11 +180,11 @@ for (const tab of phoneTabs) {
 }
 
 const destinations = {
-  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'phone', label: 'iPhone', kicker: 'Private by default', status: 'On this iPhone', chips: ['Sleep', 'Recovery', 'Journal'] },
-  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', kicker: 'A small daily summary', status: 'You enable it', chips: ['Sleep', 'Recovery', 'Strain'] },
-  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', kicker: 'Two estimates only', status: 'Expires automatically', chips: ['Stress', 'Energy', 'No readings'] },
-  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', kicker: 'Review before upload', status: 'HTTPS address', chips: ['Selected metrics', '90-day history', 'Consent'] },
-  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant', label: 'AI assistant', kicker: 'Granular by design', status: 'You choose the scope', chips: ['Stress or energy', 'Trends', 'Events'] }
+  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'phone', label: 'iPhone', kicker: 'Private by default', status: 'On this iPhone', scope: 'No upload', chips: ['Sleep', 'Recovery', 'Journal'] },
+  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', kicker: 'A small daily summary', status: 'You enable it', scope: 'Today only', chips: ['Sleep', 'Recovery', 'Strain'] },
+  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', kicker: 'Two estimates only', status: 'Expires automatically', scope: 'Stress + energy', chips: ['Stress', 'Energy', 'No readings'] },
+  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', kicker: 'Review before upload', status: 'HTTPS address', scope: 'Selected metrics', chips: ['Selected metrics', '90-day history', 'Consent'] },
+  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant', label: 'AI assistant', kicker: 'Granular by design', status: 'You choose the scope', scope: 'Approved scopes', chips: ['Stress or energy', 'Trends', 'Events'] }
 };
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
@@ -196,6 +197,7 @@ for (const button of $$('[data-destination]')) {
     $('#receiver-label').textContent = destination.label;
     $('#visual-kicker').textContent = destination.kicker;
     $('#visual-status').textContent = destination.status;
+    $('#visual-scope').textContent = destination.scope;
     const chips = $('#visual-chips');
     chips.replaceChildren(...destination.chips.map((label, index) => {
       const chip = document.createElement('span');

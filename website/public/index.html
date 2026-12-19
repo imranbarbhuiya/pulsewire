@@ -68,16 +68,16 @@
       <div class="stage">
         <div class="intro">
           <div class="platform"><span class="health-icon"><svg><use href="#heart"/></svg></span>Built for Apple Health</div>
-          <h1 id="hero-title">Know your<br>rhythm<span>.</span></h1>
+          <h1 id="hero-title">Know your<br>rhythm</h1>
           <p>See sleep, recovery, strain, stress and energy in one daily report, right on your iPhone.</p>
           <div class="hero-actions">
-            <a class="pill blue" href="#tour">Explore the app <svg class="down"><use href="#arrow"/></svg></a>
-            <a href="/assets/tour.mp4" class="watch" data-open="video-tour"><span><svg><use href="#play"/></svg></span>Watch tour <small>0:15</small></a>
+            <a class="pill blue" href="#tour">Explore the app</a>
+            <a href="/assets/tour.mp4" class="watch" data-open="video-tour"><span><svg><use href="#play"/></svg></span>Watch the 15-second tour</a>
           </div>
         </div>
         <div class="art" data-phase="run" aria-hidden="true">
           <div class="portraits">
-            <img class="portrait current" data-portrait="run" src="/assets/run.webp" srcset="/assets/run-sm.webp 810w, /assets/run.webp 1536w" sizes="(max-width: 760px) 100vw, 61vw" width="1536" height="1024" fetchpriority="high" alt="">
+            <img class="portrait current" data-portrait="run" src="/assets/run-v2.webp" srcset="/assets/run-v2-sm.webp 810w, /assets/run-v2.webp 1536w" sizes="(max-width: 760px) 100vw, 61vw" width="1536" height="1024" fetchpriority="high" alt="">
           </div>
           <svg class="pointer-layer" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <path class="pointer pointer-heart" d="M 19 10 L 61 39"/>
@@ -159,12 +159,14 @@
       <div class="wrap">
         <div class="privacy-copy">
           <div class="eyebrow"><svg><use href="#lock"/></svg>Privacy</div>
-          <h2 id="privacy-title">Your data.<br>Your call<span>.</span></h2>
-          <p>Pulsewire works without an account. You choose what it reads from Apple Health, and it calculates your report on your iPhone.</p>
+          <h2 id="privacy-title">Sharing is a choice<span>.</span></h2>
+          <p>Pulsewire works without an account. Your report is calculated on your iPhone, and nothing leaves until you choose a destination.</p>
           <a href="/privacy/" class="text-link">Read the privacy policy <svg><use href="#arrow"/></svg></a>
+          <div class="privacy-proof"><span></span><strong>Calculated on this iPhone</strong><small>No account required</small></div>
         </div>
         <div class="destinations">
-          <h3>What gets shared?</h3>
+          <div class="destinations-heading"><div><span class="section-kicker">Choose a destination</span><h3>What can leave your iPhone?</h3></div><span class="privacy-lock"><svg><use href="#lock"/></svg>Local by default</span></div>
+          <p class="destinations-lede">Each connection has its own boundary. Select one to see the exact kind of information it can receive.</p>
           <div class="choices" role="group" aria-label="View what each destination can receive">
             <button aria-pressed="true" data-destination="phone"><svg><use href="#phone"/></svg>iPhone</button>
             <button aria-pressed="false" data-destination="watch"><svg><use href="#watch"/></svg>Widget &amp; Watch</button>
@@ -174,12 +176,13 @@
           </div>
           <div class="destination-visual" aria-hidden="true">
             <div class="visual-head"><span id="visual-kicker">Private by default</span><span id="visual-status">On this iPhone</span></div>
-            <div class="flow">
-              <div class="origin"><img src="/mark.svg" width="36" height="30" alt=""><span>Pulsewire</span></div>
-            <svg id="connections" preserveAspectRatio="none" viewBox="0 0 400 96"></svg>
-              <div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#phone"/></svg></div><span id="receiver-label">iPhone</span></div>
+            <div class="share-lane">
+              <div class="origin"><img src="/mark.svg" width="36" height="30" alt=""><span>Pulsewire</span><small>on device</small></div>
+              <div class="share-route"><span></span><span></span><span></span></div>
+              <div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#phone"/></svg></div><span id="receiver-label">iPhone</span><small>local only</small></div>
             </div>
             <div class="visual-chips" id="visual-chips"><span>Sleep</span><span>Recovery</span><span>Strain</span></div>
+            <div class="visual-foot"><span>Permission boundary</span><strong id="visual-scope">No upload</strong></div>
           </div>
           <div aria-live="polite" id="explanation">
             <h4>On your iPhone by default</h4>
