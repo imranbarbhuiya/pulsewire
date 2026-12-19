@@ -186,6 +186,7 @@ const destinations = {
   link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', note: 'consent required', kicker: 'Review before upload', status: 'HTTPS address', scope: 'Selected metrics', chips: ['Selected metrics', '90-day history', 'Consent'] },
   spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant-orbit', label: 'AI assistant', note: 'approved scopes', kicker: 'Granular by design', status: 'You choose the scope', scope: 'Approved scopes', chips: ['Stress or energy', 'Trends', 'Events'] }
 };
+let destinationMotionTimer;
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
     for (const other of $$('[data-destination]')) other.setAttribute('aria-pressed', other === button);
@@ -214,6 +215,11 @@ for (const button of $$('[data-destination]')) {
     animateIn($('#explanation'));
     animateIn(receiver);
     animateIn(visual);
+    visual.classList.remove('is-switching');
+    void visual.offsetWidth;
+    visual.classList.add('is-switching');
+    clearTimeout(destinationMotionTimer);
+    destinationMotionTimer = setTimeout(() => visual.classList.remove('is-switching'), 760);
     if (!reducedMotion.matches) {
       $('.packet-field').animate([{ opacity: .35, transform: 'scaleX(.72)' }, { opacity: 1, transform: 'scaleX(1)' }],
         { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
