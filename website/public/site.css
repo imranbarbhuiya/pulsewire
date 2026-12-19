@@ -123,12 +123,9 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
   mask-image: linear-gradient(to right, transparent 4%, #0002 13%, black 34%), linear-gradient(to bottom, transparent, black 3%, black 74%, #000b 85%, transparent 99.8%);
   mask-composite: intersect;
 }
+.art::before { content: ""; position: absolute; z-index: -1; inset: 8% 5% 9% 21%; border-radius: 50%; background: radial-gradient(circle at 64% 45%, #e4ebff 0, #f1f5ffb8 30%, transparent 68%); filter: blur(18px); }
 .portrait { opacity: 0; transition: opacity .28s ease-out; object-fit: contain; }
 .portrait.current { opacity: 1; }
-.pointer-layer { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.pointer { fill: none; stroke: #2455fa; stroke-width: .28; vector-effect: non-scaling-stroke; stroke-linecap: round; filter: drop-shadow(0 1px 1px #fff); }
-.pointer-dot { fill: white; stroke: #2455fa; stroke-width: .28; vector-effect: non-scaling-stroke; }
-.pointer-heart, .pointer-score, .pointer-dot { transition: d .38s var(--ease), cx .38s var(--ease), cy .38s var(--ease); }
 .readout .pin { display: none; }
 .readout { position: absolute; z-index: 1; font-size: clamp(12px, 1.13cqw, 17px); }
 .glass {
@@ -168,18 +165,6 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
 .art[data-phase="sleep"] .pulse-data { top: 21%; }
 .art[data-phase="wake"] .score-data, .art[data-phase="rest"] .score-data { right: 0; }
 .art[data-phase="sleep"] .score-data { bottom: 11%; }
-.art[data-phase="sleep"] .pointer-heart { d: path("M 19 20 L 58 36"); }
-.art[data-phase="sleep"] .pointer-heart-dot { cx: 58; cy: 36; }
-.art[data-phase="sleep"] .pointer-score { d: path("M 93 85 L 68 58"); }
-.art[data-phase="sleep"] .pointer-score-dot { cx: 68; cy: 58; }
-.art[data-phase="wake"] .pointer-heart { d: path("M 19 10 L 58 50"); }
-.art[data-phase="wake"] .pointer-heart-dot { cx: 58; cy: 50; }
-.art[data-phase="wake"] .pointer-score { d: path("M 93 82 L 58 58"); }
-.art[data-phase="wake"] .pointer-score-dot { cx: 58; cy: 58; }
-.art[data-phase="rest"] .pointer-heart { d: path("M 19 10 L 72 45"); }
-.art[data-phase="rest"] .pointer-heart-dot { cx: 72; cy: 45; }
-.art[data-phase="rest"] .pointer-score { d: path("M 93 82 L 82 64"); }
-.art[data-phase="rest"] .pointer-score-dot { cx: 82; cy: 64; }
 .day {
   position: relative;
   gap: clamp(24px, 3.4cqw, 58px);
