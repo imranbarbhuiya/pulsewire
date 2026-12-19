@@ -180,21 +180,25 @@ for (const tab of phoneTabs) {
 }
 
 const destinations = {
-  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'phone', label: 'iPhone', kicker: 'Private by default', status: 'On this iPhone', scope: 'No upload', chips: ['Sleep', 'Recovery', 'Journal'] },
-  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', kicker: 'A small daily summary', status: 'You enable it', scope: 'Today only', chips: ['Sleep', 'Recovery', 'Strain'] },
-  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', kicker: 'Two estimates only', status: 'Expires automatically', scope: 'Stress + energy', chips: ['Stress', 'Energy', 'No readings'] },
-  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', kicker: 'Review before upload', status: 'HTTPS address', scope: 'Selected metrics', chips: ['Selected metrics', '90-day history', 'Consent'] },
-  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant', label: 'AI assistant', kicker: 'Granular by design', status: 'You choose the scope', scope: 'Approved scopes', chips: ['Stress or energy', 'Trends', 'Events'] }
+  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'phone', label: 'iPhone', note: 'local only', kicker: 'Private by default', status: 'On this iPhone', scope: 'No upload', chips: ['Sleep', 'Recovery', 'Journal'] },
+  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', note: 'today only', kicker: 'A small daily summary', status: 'You enable it', scope: 'Today only', chips: ['Sleep', 'Recovery', 'Strain'] },
+  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', note: 'two estimates', kicker: 'Two estimates only', status: 'Expires automatically', scope: 'Stress + energy', chips: ['Stress', 'Energy', 'No readings'] },
+  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', note: 'consent required', kicker: 'Review before upload', status: 'HTTPS address', scope: 'Selected metrics', chips: ['Selected metrics', '90-day history', 'Consent'] },
+  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant', label: 'AI assistant', note: 'approved scopes', kicker: 'Granular by design', status: 'You choose the scope', scope: 'Approved scopes', chips: ['Stress or energy', 'Trends', 'Events'] }
 };
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
     for (const other of $$('[data-destination]')) other.setAttribute('aria-pressed', other === button);
+    button.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
     const key = button.dataset.destination;
     const destination = destinations[key];
     const receiver = $('.receiver');
+    const visual = $('.destination-visual');
+    visual.dataset.kind = key;
     receiver.dataset.kind = key;
     receiver.querySelector('use').setAttribute('href', '#' + destination.icon);
     $('#receiver-label').textContent = destination.label;
+    $('#receiver-note').textContent = destination.note;
     $('#visual-kicker').textContent = destination.kicker;
     $('#visual-status').textContent = destination.status;
     $('#visual-scope').textContent = destination.scope;
@@ -209,9 +213,9 @@ for (const button of $$('[data-destination]')) {
     $('#explanation p').textContent = destination.explanation;
     animateIn($('#explanation'));
     animateIn(receiver);
-    animateIn($('.destination-visual'));
+    animateIn(visual);
     if (!reducedMotion.matches) {
-      $('#connections').animate([{ opacity: .2, scale: '1 .25' }, { opacity: 1, scale: '1 1' }],
+      $('.packet-field').animate([{ opacity: .35, transform: 'scaleX(.72)' }, { opacity: 1, transform: 'scaleX(1)' }],
         { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
     }
   });
@@ -233,7 +237,7 @@ function strands() {
     contours.append(ellipse);
     const y = (t - .5) * 50;
     const high = 130 * Math.sin(t * 5.5);
-    draw(connections, 'M0 ' + (48 + y) + ' C112 ' + (48 - high) + ',236 ' + (48 + high) + ',400 ' + (48 - y), .38);
+    if (connections) draw(connections, 'M0 ' + (48 + y) + ' C112 ' + (48 - high) + ',236 ' + (48 + high) + ',400 ' + (48 - y), .38);
     const peak = 225 * Math.sin(t * 4.8);
     draw(tide, 'M-5 ' + (52 + 330 * t) + ' C175 ' + (170 - peak) + ',220 ' + (277 + peak) + ',535 211 S1140 ' +
       (280 - peak * 1.7) + ',1445 ' + (354 - 320 * t), .55);

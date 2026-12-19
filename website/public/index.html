@@ -159,24 +159,26 @@
           <div class="privacy-proof"><span></span><strong>Calculated on this iPhone</strong><small>No account required</small></div>
         </div>
         <div class="destinations">
-          <div class="destinations-heading"><div><span class="section-kicker">Choose a destination</span><h3>What can leave your iPhone?</h3></div><span class="privacy-lock"><svg><use href="#lock"/></svg>Local by default</span></div>
-          <p class="destinations-lede">Each connection has its own boundary. Select one to see the exact kind of information it can receive.</p>
+          <div class="destinations-heading"><div><span class="section-kicker">Privacy map</span><h3>What leaves your iPhone?</h3></div><span class="privacy-lock"><svg><use href="#lock"/></svg>Private by default</span></div>
+          <p class="destinations-lede">Choose a destination to see the boundary, the payload and the moment sharing begins.</p>
           <div class="choices" role="group" aria-label="View what each destination can receive">
-            <button aria-pressed="true" data-destination="phone"><svg><use href="#phone"/></svg>iPhone</button>
-            <button aria-pressed="false" data-destination="watch"><svg><use href="#watch"/></svg>Widget &amp; Watch</button>
-            <button aria-pressed="false" data-destination="chat"><svg><use href="#slack"/></svg>Slack</button>
-            <button aria-pressed="false" data-destination="link"><svg><use href="#webhook"/></svg>Webhook</button>
-            <button aria-pressed="false" data-destination="spark"><svg><use href="#assistant"/></svg>Assistants</button>
+            <button aria-pressed="true" data-destination="phone"><span class="destination-mark"><svg><use href="#phone"/></svg></span><span><strong>iPhone</strong><small>Stays here</small></span></button>
+            <button aria-pressed="false" data-destination="watch"><span class="destination-mark"><svg><use href="#watch"/></svg></span><span><strong>Widget &amp; Watch</strong><small>Today’s summary</small></span></button>
+            <button aria-pressed="false" data-destination="chat"><span class="destination-mark slack-mark"><svg><use href="#slack"/></svg></span><span><strong>Slack</strong><small>Stress + energy</small></span></button>
+            <button aria-pressed="false" data-destination="link"><span class="destination-mark"><svg><use href="#webhook"/></svg></span><span><strong>Webhook</strong><small>Consent required</small></span></button>
+            <button aria-pressed="false" data-destination="spark"><span class="destination-mark"><svg><use href="#assistant"/></svg></span><span><strong>AI assistant</strong><small>Granular scopes</small></span></button>
           </div>
-          <div class="destination-visual" aria-hidden="true">
+          <div class="destination-visual" data-kind="phone" aria-hidden="true">
             <div class="visual-head"><span id="visual-kicker">Private by default</span><span id="visual-status">On this iPhone</span></div>
-            <div class="share-lane">
-              <div class="origin"><img src="/mark.svg" width="36" height="30" alt=""><span>Pulsewire</span><small>on device</small></div>
-              <div class="share-route"><span></span><span></span><span></span></div>
-              <div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#phone"/></svg></div><span id="receiver-label">iPhone</span><small>local only</small></div>
+            <div class="instrument">
+              <div class="origin-column"><div class="origin"><img src="/mark.svg" width="36" height="30" alt=""></div><span>Pulsewire</span><small>on device</small></div>
+              <div class="packet-field"><i class="packet packet-one"></i><i class="packet packet-two"></i><i class="packet packet-three"></i></div>
+              <div class="receiver-column"><div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#phone"/></svg></div></div><span id="receiver-label">iPhone</span><small id="receiver-note">local only</small></div>
             </div>
-            <div class="visual-chips" id="visual-chips"><span>Sleep</span><span>Recovery</span><span>Strain</span></div>
-            <div class="visual-foot"><span>Permission boundary</span><strong id="visual-scope">No upload</strong></div>
+            <div class="visual-details">
+              <div class="visual-detail"><span>Boundary</span><strong id="visual-scope">No upload</strong></div>
+              <div class="visual-detail payload"><span>Payload</span><div class="visual-chips" id="visual-chips"><span>Sleep</span><span>Recovery</span><span>Journal</span></div></div>
+            </div>
           </div>
           <div aria-live="polite" id="explanation">
             <h4>On your iPhone by default</h4>
