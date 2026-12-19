@@ -285,8 +285,16 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
 .origin img { width: 65%; height: auto; }
 .origin span, .receiver span { font-size: 10px; line-height: 1; font-weight: 600; letter-spacing: -.02em; }
 .origin span { color: #15254c; margin-top: -3px; }
-.receiver { background: #122457; border: 1px solid #5069bc; color: white; box-shadow: 0 0 46px #3058ff47; }
-.receiver svg { width: 32px; height: 32px; stroke-width: 1.55; }
+.receiver { gap: 4px; background: #122457; border: 1px solid #5069bc; color: white; box-shadow: 0 0 46px #3058ff47; transition: background .3s, border-color .3s, color .3s, box-shadow .3s; }
+.receiver-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: #ffffff12; }
+.receiver svg { width: 27px; height: 27px; stroke-width: 1.55; }
+.receiver[data-kind="chat"] { background: #fff; border-color: #dce4ff; color: #13234d; box-shadow: 0 0 46px #91a7ff66; }
+.receiver[data-kind="chat"] .receiver-icon { background: #f4f7ff; }
+.receiver[data-kind="link"] { background: #eaf0ff; border-color: #aabcf9; color: #1f43b9; box-shadow: 0 0 46px #6b91ff66; }
+.receiver[data-kind="link"] .receiver-icon { background: #d7e3ff; }
+.receiver[data-kind="spark"] { background: linear-gradient(145deg, #4f35a8, #172b68); border-color: #9e8aff; color: white; box-shadow: 0 0 52px #775aff66; }
+.receiver[data-kind="spark"] .receiver-icon { background: #ffffff1a; }
+.receiver[data-kind="watch"] { background: #182961; border-color: #7891ed; }
 #connections { height: 94px; width: auto; min-width: 0; flex: 1; color: #507aff; stroke-width: 1.1; overflow: visible; }
 #connections path { stroke-dasharray: 5 7; animation: drift 2.6s linear infinite; }
 @keyframes drift { to { stroke-dashoffset: -24; } }

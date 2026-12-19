@@ -41,10 +41,10 @@
     <symbol id="phone" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M10 18.8h4"/></symbol>
     <symbol id="watch" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="4"/><path d="m8 5 .7-3h6.6l.7 3M8 19l.7 3h6.6l.7-3M12 9v3l2 1"/></symbol>
     <symbol id="chat" viewBox="0 0 24 24"><path d="M21 11.5a8.7 8.7 0 0 1-9 8.5 9 9 0 0 1-4-.9L3 21l1.3-5A8.2 8.2 0 0 1 3 11.5a9 8.5 0 1 1 18 0Z"/><path d="M8.5 11.5h.1m3.4 0h.1m3.4 0h.1"/></symbol>
-    <symbol id="slack" viewBox="0 0 24 24"><path d="M8.2 3.1a2.2 2.2 0 1 1 2.2 2.2H8.2V3.1Zm0 4.4h2.2v7.3H8.2a2.2 2.2 0 1 1 0-4.4V7.5Zm7.6 0a2.2 2.2 0 1 1 2.2 2.2v2.2h-2.2V7.5Zm0 6.6h2.2v2.2a2.2 2.2 0 1 1-2.2 0v-2.2ZM3.8 8.8a2.2 2.2 0 1 1 2.2-2.2h2.2v2.2H3.8Zm4.4 0h7.6V11H8.2V8.8Zm0 6.6h7.6v2.2H8.2v-2.2Zm-2.2 0v2.2a2.2 2.2 0 1 1-2.2-2.2h2.2Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="slack" viewBox="0 0 24 24"><g stroke="none"><rect x="9.5" y="1.5" width="4" height="10" rx="2" fill="#36C5F0"/><rect x="12.5" y="9.5" width="10" height="4" rx="2" fill="#2EB67D"/><rect x="1.5" y="9.5" width="10" height="4" rx="2" fill="#E01E5A"/><rect x="9.5" y="12.5" width="4" height="10" rx="2" fill="#ECB22E"/></g></symbol>
     <symbol id="link" viewBox="0 0 24 24"><path d="m10 7 2-2a5 5 0 1 1 7 7l-2 2M7 10l-2 2a5 5 0 0 0 7 7l2-2m-6-1 8-8"/></symbol>
-    <symbol id="webhook" viewBox="0 0 24 24"><path d="M7.1 8.5a4 4 0 1 1 6.8 2.8l-5.4 5.4a3.2 3.2 0 1 1-4.5-4.5l1.7-1.7m5.1 3.2 2.5-2.5a4 4 0 1 1 5.7 5.7l-1.7 1.7"/><circle cx="5.9" cy="7.2" r="2.1"/><circle cx="18.1" cy="16.8" r="2.1"/></symbol>
-    <symbol id="assistant" viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="3" r="1.2" fill="currentColor" stroke="none"/><circle cx="21" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="webhook" viewBox="0 0 24 24"><path d="M18.5 16.5a2.5 2.5 0 1 1-2.5-2.5h.5l-3.5-7h-2l-3.5 7H8a2.5 2.5 0 1 1-2.5 2.5M12 6V3"/><circle cx="12" cy="3" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="assistant" viewBox="0 0 24 24"><path d="M12 4.2v15.6M4.2 12h15.6M6.5 6.5l11 11m0-11-11 11"/><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="3" r="1.4" fill="currentColor" stroke="none"/><circle cx="21" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="21" r="1.4" fill="currentColor" stroke="none"/><circle cx="3" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
     <symbol id="spark" viewBox="0 0 24 24"><path d="M10 4c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v6m-3-3h6"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 11v2m4-6v10m4-14v18m4-14v10m4-12v14m4-9v4"/></symbol>
   </svg>
@@ -177,7 +177,7 @@
             <div class="flow">
               <div class="origin"><img src="/mark.svg" width="36" height="30" alt=""><span>Pulsewire</span></div>
             <svg id="connections" preserveAspectRatio="none" viewBox="0 0 400 96"></svg>
-              <div class="receiver"><svg><use href="#phone"/></svg><span id="receiver-label">iPhone</span></div>
+              <div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#phone"/></svg></div><span id="receiver-label">iPhone</span></div>
             </div>
             <div class="visual-chips" id="visual-chips"><span>Sleep</span><span>Recovery</span><span>Strain</span></div>
           </div>

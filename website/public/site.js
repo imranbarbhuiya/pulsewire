@@ -190,7 +190,9 @@ for (const button of $$('[data-destination]')) {
     for (const other of $$('[data-destination]')) other.setAttribute('aria-pressed', other === button);
     const key = button.dataset.destination;
     const destination = destinations[key];
-    $('.receiver use').setAttribute('href', '#' + destination.icon);
+    const receiver = $('.receiver');
+    receiver.dataset.kind = key;
+    receiver.querySelector('use').setAttribute('href', '#' + destination.icon);
     $('#receiver-label').textContent = destination.label;
     $('#visual-kicker').textContent = destination.kicker;
     $('#visual-status').textContent = destination.status;
@@ -204,7 +206,7 @@ for (const button of $$('[data-destination]')) {
     $('#explanation h4').textContent = destination.heading;
     $('#explanation p').textContent = destination.explanation;
     animateIn($('#explanation'));
-    animateIn($('.receiver'));
+    animateIn(receiver);
     animateIn($('.destination-visual'));
     if (!reducedMotion.matches) {
       $('#connections').animate([{ opacity: .2, scale: '1 .25' }, { opacity: 1, scale: '1 1' }],
