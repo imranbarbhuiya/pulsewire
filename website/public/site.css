@@ -119,6 +119,11 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
 }
 .portrait { opacity: 0; transition: opacity .28s ease-out; object-fit: contain; }
 .portrait.current { opacity: 1; }
+.pointer-layer { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.pointer { fill: none; stroke: #2455fa; stroke-width: .28; vector-effect: non-scaling-stroke; stroke-linecap: round; filter: drop-shadow(0 1px 1px #fff); }
+.pointer-dot { fill: white; stroke: #2455fa; stroke-width: .28; vector-effect: non-scaling-stroke; }
+.pointer-heart, .pointer-score, .pointer-dot { transition: d .38s var(--ease), cx .38s var(--ease), cy .38s var(--ease); }
+.readout .pin { display: none; }
 .readout { position: absolute; z-index: 1; font-size: clamp(12px, 1.13cqw, 17px); }
 .glass {
   position: relative;
@@ -157,6 +162,18 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
 .art[data-phase="sleep"] .pulse-data { top: 21%; }
 .art[data-phase="wake"] .score-data, .art[data-phase="rest"] .score-data { right: 0; }
 .art[data-phase="sleep"] .score-data { bottom: 11%; }
+.art[data-phase="sleep"] .pointer-heart { d: path("M 19 20 L 58 36"); }
+.art[data-phase="sleep"] .pointer-heart-dot { cx: 58; cy: 36; }
+.art[data-phase="sleep"] .pointer-score { d: path("M 93 85 L 68 58"); }
+.art[data-phase="sleep"] .pointer-score-dot { cx: 68; cy: 58; }
+.art[data-phase="wake"] .pointer-heart { d: path("M 19 10 L 58 50"); }
+.art[data-phase="wake"] .pointer-heart-dot { cx: 58; cy: 50; }
+.art[data-phase="wake"] .pointer-score { d: path("M 93 82 L 58 58"); }
+.art[data-phase="wake"] .pointer-score-dot { cx: 58; cy: 58; }
+.art[data-phase="rest"] .pointer-heart { d: path("M 19 10 L 72 45"); }
+.art[data-phase="rest"] .pointer-heart-dot { cx: 72; cy: 45; }
+.art[data-phase="rest"] .pointer-score { d: path("M 93 82 L 82 64"); }
+.art[data-phase="rest"] .pointer-score-dot { cx: 82; cy: 64; }
 .day {
   position: relative;
   gap: clamp(24px, 3.4cqw, 58px);
@@ -259,13 +276,23 @@ h1 { font-size: clamp(72px, 9.1cqw, 134px); margin: 0 0 0 -.049em; }
 }
 .choices button[aria-pressed=true] { background: #345bff; color: white; border-color: #345bff; }
 .choices svg { width: 17px; height: 17px; }
-.flow { margin-block: 25px; display: flex; align-items: center; }
-.origin, .receiver { display: grid; place-items: center; width: 66px; height: 66px; flex: none; border-radius: 21px; }
+.destination-visual { margin-top: 28px; padding: 18px 20px 16px; border: 1px solid #2d3c65; border-radius: 24px; background: linear-gradient(135deg, #111e42, #0e1833); box-shadow: inset 0 1px 0 #ffffff0d, 0 20px 50px #02081755; }
+.visual-head { display: flex; justify-content: space-between; gap: 12px; color: #9eafd8; font-size: 11px; font-weight: 560; letter-spacing: .02em; }
+.visual-head span:last-child { color: #dfe8ff; }
+.flow { margin-block: 17px 14px; display: flex; align-items: center; }
+.origin, .receiver { display: grid; place-items: center; width: 70px; height: 70px; flex: none; border-radius: 21px; }
 .origin { background: #fff; }
 .origin img { width: 65%; height: auto; }
+.origin span, .receiver span { font-size: 10px; line-height: 1; font-weight: 600; letter-spacing: -.02em; }
+.origin span { color: #15254c; margin-top: -3px; }
 .receiver { background: #122457; border: 1px solid #5069bc; color: white; box-shadow: 0 0 46px #3058ff47; }
 .receiver svg { width: 32px; height: 32px; stroke-width: 1.55; }
-#connections { height: 94px; width: auto; min-width: 0; flex: 1; color: #507aff; stroke-width: 1.1; }
+#connections { height: 94px; width: auto; min-width: 0; flex: 1; color: #507aff; stroke-width: 1.1; overflow: visible; }
+#connections path { stroke-dasharray: 5 7; animation: drift 2.6s linear infinite; }
+@keyframes drift { to { stroke-dashoffset: -24; } }
+.visual-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.visual-chips span { border: 1px solid #314a83; border-radius: 999px; padding: 6px 9px; color: #b9c9ee; font-size: 11px; line-height: 1; transition: background-color .22s, border-color .22s, color .22s; }
+.visual-chips span:first-child { background: #2a4ed0; border-color: #5575ed; color: white; }
 #explanation { min-height: 155px; }
 #explanation h4 { font-size: 20px; font-weight: 535; letter-spacing: -.03em; margin-bottom: 10px; }
 #explanation p { font-size: 16px; max-width: 55ch; }

@@ -17,6 +17,13 @@ struct InsightsView: View {
             }
             if let history {
                 Section {
+                    SleepWeekCard(history: history)
+                } header: {
+                    Text("Weekly sleep")
+                } footer: {
+                    Text("Each bar is one night that ended on that day. Tap a bar for the exact total.")
+                }
+                Section {
                     Picker("Period", selection: $days) {
                         Text("7 days").tag(7)
                         Text("30 days").tag(30)
@@ -41,6 +48,94 @@ struct InsightsView: View {
                     .foregroundStyle(.secondary)
             }
         }.navigationTitle("Insights")
+    }
+}
+
+private struct SleepWeekCard: View {
+    let history: DailyHistory
+    @State private var selected: Date?
+
+    private var points: [TrendPoint] {
+        history.points(.sleep, ending: history.asOf, days: 7)
+    }
+
+    private var focus: TrendPoint? {
+        let date = selected ?? points.last?.date
+        guard let date else { return nil }
+        return points.first { Calendar.current.isDate($0.date, inSameDayAs: date) }
+    }
+
+    private var average: Double? {
+        guard !points.isEmpty else { return nil }
+        return points.map(\.value).reduce(0, +) / Double(points.count)
+    }
+
+    private var comparison: String {
+        guard let last = points.last else { return "Waiting for a full night of sleep" }
+        guard let previous = points.dropLast().last else {
+            return "Last night \(last.value.formatted(.number.precision(.fractionLength(1)))) hours"
+        }
+        let delta = last.value - previous.value
+        let change = abs(delta).formatted(.number.precision(.fractionLength(1)))
+        if abs(delta) < 0.05 { return "Last night matched the night before" }
+        return "Last night was \(change) hours \(delta > 0 ? "longer" : "shorter") than the night before"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(focus.map { $0.value.formatted(.number.precision(.fractionLength(1))) + " h" } ?? "—")
+                        .font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
+                    Text(focus.map { $0.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()) } ?? "No sleep recorded")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let average {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("7-night average").font(.caption).foregroundStyle(.secondary)
+                        Text(average.formatted(.number.precision(.fractionLength(1))) + " h")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
+                }
+            }
+            Text(comparison).font(.subheadline).foregroundStyle(.secondary)
+            if points.isEmpty {
+                ContentUnavailableView("No nights yet", systemImage: "moon.zzz", description: Text("Wear your watch overnight to start this view."))
+                    .frame(height: 120)
+            } else {
+                Chart {
+                    RuleMark(y: .value("Goal", history.goal))
+                        .foregroundStyle(.secondary.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    ForEach(points) { point in
+                        BarMark(x: .value("Night", point.date, unit: .day), y: .value("Hours", point.value))
+                            .foregroundStyle(Calendar.current.isDate(point.date, inSameDayAs: focus?.date ?? .distantPast) ? Color.indigo.gradient : Color.indigo.opacity(0.32).gradient)
+                            .cornerRadius(4)
+                    }
+                }
+                .chartYScale(domain: 0...(max(10, history.goal + 2)))
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 7)) { value in
+                        AxisGridLine().foregroundStyle(.clear)
+                        AxisTick().foregroundStyle(.secondary.opacity(0.35))
+                        AxisValueLabel(format: .dateTime.weekday(.narrow))
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: [0, 4, 8, 12]) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                        AxisValueLabel()
+                    }
+                }
+                .chartXSelection(value: $selected)
+                .frame(height: 150)
+                .accessibilityLabel("Seven night sleep chart")
+                .accessibilityValue(points.map { "\($0.date.formatted(date: .abbreviated, time: .omitted)): \($0.value.formatted(.number.precision(.fractionLength(1)))) hours" }.joined(separator: ", "))
+            }
+        }
+        .padding(.vertical, 6)
+        .onChange(of: history.asOf) { selected = nil }
     }
 }
 

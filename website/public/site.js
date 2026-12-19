@@ -179,22 +179,33 @@ for (const tab of phoneTabs) {
 }
 
 const destinations = {
-  phone: [$('#explanation h4').textContent, $('#explanation p').textContent],
-  watch: ['A small daily summary', 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.'],
-  chat: ['Only stress and energy', 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.'],
-  link: ['A destination you approve', 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.'],
-  spark: ['Choose what an assistant can see', 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.']
+  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'phone', label: 'iPhone', kicker: 'Private by default', status: 'On this iPhone', chips: ['Sleep', 'Recovery', 'Journal'] },
+  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', kicker: 'A small daily summary', status: 'You enable it', chips: ['Sleep', 'Recovery', 'Strain'] },
+  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', kicker: 'Two estimates only', status: 'Expires automatically', chips: ['Stress', 'Energy', 'No readings'] },
+  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', kicker: 'Review before upload', status: 'HTTPS address', chips: ['Selected metrics', '90-day history', 'Consent'] },
+  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant', label: 'AI assistant', kicker: 'Granular by design', status: 'You choose the scope', chips: ['Stress or energy', 'Trends', 'Events'] }
 };
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
     for (const other of $$('[data-destination]')) other.setAttribute('aria-pressed', other === button);
     const key = button.dataset.destination;
-    $('.receiver use').setAttribute('href', '#' + key);
-    const [heading, explanation] = destinations[key];
-    $('#explanation h4').textContent = heading;
-    $('#explanation p').textContent = explanation;
+    const destination = destinations[key];
+    $('.receiver use').setAttribute('href', '#' + destination.icon);
+    $('#receiver-label').textContent = destination.label;
+    $('#visual-kicker').textContent = destination.kicker;
+    $('#visual-status').textContent = destination.status;
+    const chips = $('#visual-chips');
+    chips.replaceChildren(...destination.chips.map((label, index) => {
+      const chip = document.createElement('span');
+      chip.textContent = label;
+      if (index === 0) chip.dataset.active = 'true';
+      return chip;
+    }));
+    $('#explanation h4').textContent = destination.heading;
+    $('#explanation p').textContent = destination.explanation;
     animateIn($('#explanation'));
     animateIn($('.receiver'));
+    animateIn($('.destination-visual'));
     if (!reducedMotion.matches) {
       $('#connections').animate([{ opacity: .2, scale: '1 .25' }, { opacity: 1, scale: '1 1' }],
         { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
