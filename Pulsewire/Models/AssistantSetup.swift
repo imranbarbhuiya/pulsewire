@@ -23,12 +23,24 @@ struct AssistantSetup: Equatable, Sendable {
         self.discovery = discovery
     }
 
-    struct Metadata: Decodable {
+    struct Metadata: Decodable, Sendable {
         let resource: URL
         let pulsewire_events: [String]?
+        let pulsewire_permissions: Int?
+        let pulsewire_oauth_ready: Bool?
+
+        var connectionMessage: String {
+            guard let version = pulsewire_permissions, version >= 1 else {
+                return "Older receiver. Assistants may have full access. Update the receiver before connecting."
+            }
+            let auth = pulsewire_oauth_ready == true ? "Choose permissions when signing in." :
+                "The owner must configure MANAGEMENT_TOKEN or MCP_APPROVAL_TOKEN to enable sign-in."
+            let events = pulsewire_events?.isEmpty == false ? "MCP Events available." : "MCP Events off."
+            return auth + " " + events
+        }
     }
 
-    func check() async throws -> [String]? {
+    func check() async throws -> Metadata {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let request = URLRequest(url: discovery, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
@@ -41,7 +53,7 @@ struct AssistantSetup: Equatable, Sendable {
         }
         let metadata = try JSONDecoder().decode(Metadata.self, from: data)
         guard metadata.resource == resource else { throw URLError(.badServerResponse) }
-        return metadata.pulsewire_events
+        return metadata
     }
 }
 
@@ -70,7 +82,7 @@ enum AssistantClient: String, CaseIterable, Identifiable {
         case .openClaw: return "openclaw mcp add pulsewire --url '\(address)' --transport streamable-http --auth oauth && openclaw mcp login pulsewire"
         case .hermes: return "hermes mcp add pulsewire --url '\(address)' --auth oauth"
         case .grok, .muse:
-            return "Add Pulsewire as a remote MCP server at \(address) using OAuth. Send me the authorization link. After I approve, check get_sync_status and tell me when the phone last synced."
+            return "Add Pulsewire as a remote MCP server at \(address) using OAuth. Send me the authorization link. After I approve, list the available tools without reading any health data."
         default: return address
         }
     }

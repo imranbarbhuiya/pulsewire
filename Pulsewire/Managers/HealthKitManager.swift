@@ -161,10 +161,15 @@ final class HealthKitManager {
         let anchor: HKQueryAnchor
     }
 
+    nonisolated static func initialBackfillDays(for metric: HealthMetric) -> Int {
+        switch metric {
+        case .activeEnergy, .steps, .heartRate, .exerciseMinutes: 30
+        default: 90
+        }
+    }
+
     static func initialBackfillStart(for metric: HealthMetric, now: Date = .now) -> Date {
-        let highFrequency: Set<HealthMetric> = [.activeEnergy, .steps, .heartRate, .exerciseMinutes]
-        let days = highFrequency.contains(metric) ? 30.0 : 90.0
-        return now.addingTimeInterval(-days * 86_400)
+        now.addingTimeInterval(-Double(initialBackfillDays(for: metric)) * 86_400)
     }
 
     func fetch(_ metric: HealthMetric, anchor: HKQueryAnchor?, since startDate: Date? = nil) async throws -> Batch {

@@ -7,18 +7,25 @@ struct SettingsView: View {
     @State private var slackEnabled = false
     @State private var slackToken = ""
     @State private var savingSlack = false
-    @State private var webhook = ""
-    @State private var token = ""
     @State private var message: String?
-    @State private var testing = false
     @AppStorage("shareDailySummary") private var shareDailySummary = false
-    @State private var feedback = 0
 
     var body: some View {
         Form {
             Section {
                 NavigationLink { MetricsView() } label: {
                     Label("Health Metrics", systemImage: "heart.text.square")
+                }
+                NavigationLink { WebhookView() } label: {
+                    LabeledContent {
+                        Text(settings.isConfigured ? "Allowed" : settings.needsWebhookConsent ? "Paused" : "Off")
+                    } label: {
+                        Label("Custom Webhook", systemImage: "link")
+                    }
+                }
+                .disabled(savingSlack)
+                NavigationLink { PrivacyView() } label: {
+                    Label("Privacy & Data", systemImage: "hand.raised")
                 }
                 NavigationLink { AssistantView() } label: {
                     Label("Assistants & MCP", systemImage: "bubble.left.and.bubble.right")
@@ -30,7 +37,7 @@ struct SettingsView: View {
                     Label("Sleep & Reminders", systemImage: "moon.stars")
                 }
             } footer: {
-                Text("If connected, Slack receives status scores and your webhook receives selected measurements and a score summary. Journal entries stay on this iPhone.")
+                Text("Your journal stays on this iPhone. Allowing Health access does not turn on sharing.")
             }
             Section {
                 Toggle("Widget & Watch", isOn: $shareDailySummary)
@@ -62,7 +69,7 @@ struct SettingsView: View {
                             if previous != value { SlackSyncManager.shared.resetPublishedStatus() }
                             settings.slackEnabled = slackEnabled
                             if slackEnabled {
-                                if !settings.isConfigured {
+                                if !settings.hasSavedWebhook {
                                     settings.enabledMetrics.formUnion(WellnessCalculator.coreMetrics)
                                 }
                                 await HealthKitManager.shared.requestAuthorization()
@@ -76,62 +83,9 @@ struct SettingsView: View {
             } header: {
                 Text("Slack")
             } footer: {
-                Text("Publishes approximate stress and energy using sleep, heart signals and activity, with at least 7 baseline days. Your token stays in Keychain. With a webhook, only your selected metrics are used. Active manual statuses are preserved.")
+                Text("Only stress and energy estimates appear in your Slack status. Anyone who can see your status can see them. Slack receives no raw Health readings. Your token stays in Keychain. Pulsewire respects manual statuses.")
             }
-            .disabled(sync.isSyncing || savingSlack || testing)
-
-            Section {
-                TextField("HTTPS Webhook URL", text: $webhook)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("Webhook URL")
-                SecureField("Optional Auth Token", text: $token)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("Webhook authentication token")
-                Button("Save Connection", systemImage: "checkmark") {
-                    do {
-                        let value = webhook.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmedToken.isEmpty { try KeychainHelper.shared.delete(key: "authToken") }
-                        else { try KeychainHelper.shared.store(key: "authToken", value: trimmedToken) }
-                        token = trimmedToken
-                        settings.webhookURL = value
-                        Task { await HealthKitManager.shared.updateObservers() }
-                        message = value.isEmpty ? "Webhook disconnected." : settings.isConfigured ? "Connection saved." : "Enter a valid HTTPS URL with a hostname."
-                    } catch { message = error.localizedDescription }
-                }
-            } header: {
-                Text("Webhook (Optional)")
-            } footer: {
-                Text("Your token stays in the Keychain and is sent as X-Pulsewire-Token. Saving a new destination sends the history of all selected metrics on the next sync. Clear the URL to disconnect.")
-            }
-            .disabled(sync.isSyncing || testing || savingSlack)
-
-            Section {
-                Button {
-                    testing = true
-                    Task {
-                        defer { testing = false }
-                        do {
-                            try await sync.sendTestPayload()
-                            message = "Test payload delivered. No Health data was read."
-                            feedback += 1
-                        } catch {
-                            message = error.localizedDescription
-                            feedback -= 1
-                        }
-                    }
-                } label: {
-                    if testing { ProgressView("Sending Test…") }
-                    else { Label("Send Test Payload", systemImage: "paperplane") }
-                }
-                .disabled(!settings.isConfigured || testing || sync.isSyncing || savingSlack)
-            } footer: {
-                Text("Uses the saved connection to send a clearly marked, synthetic step sample.")
-            }
+            .disabled(sync.isSyncing || savingSlack)
 
             Section {
                 NavigationLink {
@@ -145,10 +99,8 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .task {
-            webhook = settings.webhookURL
             slackEnabled = settings.slackEnabled
             do {
-                token = try settings.authToken ?? ""
                 slackToken = try settings.slackToken ?? ""
             }
             catch { message = error.localizedDescription }
@@ -156,8 +108,6 @@ struct SettingsView: View {
         .alert("Connection", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
-        .sensoryFeedback(.success, trigger: feedback) { old, new in new > old }
-        .sensoryFeedback(.error, trigger: feedback) { old, new in new < old }
     }
 }
 

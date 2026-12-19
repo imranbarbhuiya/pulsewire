@@ -71,13 +71,16 @@ struct MetricsView: View {
             }
             Section {
                 if !settings.canSync && !WellnessCalculator.coreMetrics.isSubset(of: settings.enabledMetrics) {
-                    Button("Select Stress & Energy Metrics", systemImage: "waveform.path.ecg") {
+                    Button("Select Sleep, Heart & Activity", systemImage: "waveform.path.ecg") {
                         settings.enabledMetrics.formUnion(WellnessCalculator.coreMetrics)
                     }
                     .disabled(sync.isSyncing || health.isRequestingAuthorization)
                 }
                 Button {
-                    Task { await health.requestAuthorization() }
+                    Task {
+                        await health.requestAuthorization()
+                        await sync.refreshIfNeeded(afterAccessReview: true)
+                    }
                 } label: {
                     Label(health.isRequestingAuthorization ? "Requesting Access…" : "Review Health Access", systemImage: "heart.text.square")
                 }
@@ -85,7 +88,10 @@ struct MetricsView: View {
                 if settings.enabledMetrics.count < HealthMetric.allCases.count {
                     Button {
                         settings.enabledMetrics.formUnion(HealthMetric.allCases.map(\.rawValue))
-                        Task { await health.requestAuthorization() }
+                        Task {
+                            await health.requestAuthorization()
+                            await sync.refreshIfNeeded(afterAccessReview: true)
+                        }
                     } label: {
                         Label("Enable All Metrics", systemImage: "checkmark.circle")
                     }
@@ -110,7 +116,13 @@ struct MetricsView: View {
                     .disabled(sync.isSyncing || health.isRequestingAuthorization)
                 }
             } footer: {
-                Text(settings.isConfigured ? "Your webhook receives the enabled metrics and their available history. Turning off a metric stops future collection." : "Stress uses resting HRV. Energy needs sleep and a recent heart reading. Activity helps distinguish exercise from stress.")
+                if settings.needsWebhookConsent {
+                    Text("Webhook uploads are paused. Review your selection in Settings → Custom Webhook to resume sharing.")
+                } else if settings.isConfigured {
+                    Text("Your webhook receives selected readings. Removing a metric stops sharing it. Adding any metric pauses uploads until you approve the new selection.")
+                } else {
+                    Text("Stress uses resting HRV. Energy needs sleep and a recent heart reading. Activity helps distinguish exercise from stress.")
+                }
             }
         }
         .navigationTitle("Health Metrics")

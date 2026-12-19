@@ -37,6 +37,26 @@ final class SyncStore {
         try save(next)
     }
 
+    /// Older partial batches tracked only the metrics with buffered samples, even though
+    /// their payloads also named the full selection. Recheck those fields before a retry.
+    func payloadForRetry(to endpoint: URL, selected: Set<String>) throws -> SyncPayload? {
+        guard let pending else { return nil }
+        guard pending.endpoint.absoluteString == endpoint.absoluteString,
+              pending.metrics.isSubset(of: selected) else {
+            try discardPending()
+            return nil
+        }
+        let payload = try JSONDecoder().decode(SyncPayload.self, from: pending.body)
+        guard Set(payload.enabledMetrics ?? []).isSubset(of: selected),
+              Set(payload.estimates?.inputMetrics ?? []).isSubset(of: selected),
+              payload.samples.allSatisfy({ selected.contains($0.type) }),
+              payload.deletedSamples.allSatisfy({ selected.contains($0.type) }) else {
+            try discardPending()
+            return nil
+        }
+        return payload
+    }
+
     func anchor(for metric: String) throws -> HKQueryAnchor? {
         guard let data = state.anchors[metric] else { return nil }
         guard let anchor = try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data) else {

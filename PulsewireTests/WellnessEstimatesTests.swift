@@ -56,8 +56,8 @@ struct WellnessEstimatesTests {
             let result = calculate(base + [activity])
             #expect(result.state == "active")
             #expect(result.stress == nil)
-            #expect(result.energy != nil)
-            #expect(result.slackText.contains("Stress Active"))
+            let energy = try #require(result.energy)
+            #expect(result.slackText == "Stress — · Energy ~\(energy.value) (est.)")
         }
     }
 

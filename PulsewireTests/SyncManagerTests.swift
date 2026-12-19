@@ -62,7 +62,8 @@ struct SyncManagerTests {
         configuration.protocolClasses = [WebhookProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let manager = SyncManager(session: session, storeFile: file, token: { "synthetic-token" })
+        let sandbox = SettingsSandbox()
+        let manager = try SyncManager(session: session, storeFile: file, settings: sandbox.approved(endpoint, metrics: ["Steps"]))
         await #expect(throws: (any Error).self) { try await manager.deliverPending(store) }
         #expect(store.pending?.id == id)
         #expect(try store.anchor(for: "Steps") == nil)
@@ -96,7 +97,8 @@ struct SyncManagerTests {
         configuration.protocolClasses = [WebhookProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let manager = SyncManager(session: session, storeFile: file, token: { "synthetic-token" })
+        let sandbox = SettingsSandbox()
+        let manager = try SyncManager(session: session, storeFile: file, settings: sandbox.approved(endpoint, metrics: ["Steps"]))
         await #expect(throws: (any Error).self) { try await manager.deliverPending(store) }
         #expect(store.pending == nil)
         #expect(try store.anchor(for: "Steps") == nil)
@@ -109,17 +111,18 @@ struct SyncManagerTests {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "state.json")
-        let manager = SyncManager(storeFile: file, token: { nil })
+        let sandbox = SettingsSandbox()
+        let manager = SyncManager(storeFile: file, settings: sandbox.settings())
         for i in 1...30 {
             manager.recordLog(trigger: .backgroundRefresh, succeeded: true, changes: i, durationMs: 120, message: "Sync \(i)")
         }
         #expect(manager.syncHistory.count == 25)
         #expect(manager.syncHistory.first?.changes == 30)
-        let reopened = SyncManager(storeFile: file, token: { nil })
+        let reopened = SyncManager(storeFile: file, settings: sandbox.settings())
         #expect(reopened.syncHistory.count == 25)
         #expect(reopened.syncHistory.first?.trigger == "BG Refresh")
         reopened.clearDiagnostics()
-        #expect(SyncManager(storeFile: file, token: { nil }).syncHistory.isEmpty)
+        #expect(SyncManager(storeFile: file, settings: sandbox.settings()).syncHistory.isEmpty)
     }
 }
 
@@ -137,5 +140,133 @@ extension SyncManagerTests {
         #expect(manager.report == nil)
         #expect(SyncManager(storeFile: file).report == nil)
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+extension SyncManagerTests {
+    private func webhookSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebhookProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    private func requestCount() -> Int {
+        WebhookProtocol.state.withLock { $0.requests.count }
+    }
+
+    @Test func queuedBatchWaitsUnsentWhilePausedAndGoesOutOnceApproved() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        let sandbox = SettingsSandbox()
+        // An existing install: address, selection and legacy token, but no approval yet.
+        sandbox.defaults.set(endpoint.absoluteString, forKey: "webhookURL")
+        sandbox.defaults.set(["Steps"], forKey: "enabledMetrics")
+        sandbox.secrets["authToken"] = "synthetic-legacy"
+        let settings = sandbox.settings()
+        let store = try SyncStore(file: file)
+        let id = UUID()
+        try store.enqueue(.init(id: id, endpoint: endpoint, metrics: ["Steps"], body: Data("{}".utf8), anchors: [:]))
+        WebhookProtocol.state.withLock { $0 = .init() }
+        let session = webhookSession()
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: file, settings: settings)
+
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        await #expect(throws: SyncError.self) { try await manager.sendTestPayload() }
+        await #expect(throws: SyncError.self) { try await manager.syncNow(trigger: .manual) }
+        await #expect(throws: SyncError.self) { try await manager.syncNow(trigger: .shortcut) }
+        #expect(requestCount() == 0)
+        #expect(try SyncStore(file: file).pending?.id == id)
+
+        try settings.approveWebhook(url: endpoint, token: "synthetic-reviewed", metrics: ["Steps"])
+        try await manager.deliverPending(store)
+        let requests = WebhookProtocol.state.withLock { $0.requests }
+        #expect(requests.count == 1)
+        #expect(requests.first?.value(forHTTPHeaderField: "X-Pulsewire-Token") == "synthetic-reviewed")
+        #expect(requests.first?.value(forHTTPHeaderField: "Idempotency-Key") == id.uuidString)
+        #expect(try SyncStore(file: file).pending == nil)
+    }
+
+    @Test func batchForAnotherAddressNeverReceivesTheToken() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let old = try #require(URL(string: "https://old.example.invalid/health"))
+        let new = try #require(URL(string: "https://new.example.invalid/health"))
+        let sandbox = SettingsSandbox()
+        let settings = try sandbox.approved(new, metrics: ["Steps"], token: "synthetic-new")
+        let store = try SyncStore(file: file)
+        try store.enqueue(.init(id: UUID(), endpoint: old, metrics: ["Steps"], body: Data("{}".utf8), anchors: [:]))
+        WebhookProtocol.state.withLock { $0 = .init() }
+        let session = webhookSession()
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: file, settings: settings)
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        #expect(requestCount() == 0)
+        #expect(store.pending != nil)
+    }
+
+    @Test func batchWithMetricsOutsideTheGrantIsNotSent() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        let sandbox = SettingsSandbox()
+        let settings = try sandbox.approved(endpoint, metrics: ["Steps", "Sleep"])
+        settings.enabledMetrics.remove("Sleep")
+        let store = try SyncStore(file: file)
+        try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Steps", "Sleep"], body: Data("{}".utf8), anchors: [:]))
+        WebhookProtocol.state.withLock { $0 = .init() }
+        let session = webhookSession()
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: file, settings: settings)
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        #expect(requestCount() == 0)
+    }
+
+    @Test func pauseAndDisconnectStopRetriesAndTestPayloads() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "state.json")
+        let endpoint = try #require(URL(string: "https://example.invalid/health"))
+        let sandbox = SettingsSandbox()
+        let settings = try sandbox.approved(endpoint, metrics: ["Steps"])
+        let store = try SyncStore(file: file)
+        try store.enqueue(.init(id: UUID(), endpoint: endpoint, metrics: ["Steps"], body: Data("{}".utf8), anchors: [:]))
+        WebhookProtocol.state.withLock { $0 = .init(statuses: [503, 204]) }
+        let session = webhookSession()
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: file, settings: settings)
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        #expect(requestCount() == 1)
+
+        settings.pauseWebhook()
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        await #expect(throws: SyncError.self) { try await manager.sendTestPayload() }
+        try settings.disconnectWebhook()
+        await #expect(throws: SyncError.self) { try await manager.deliverPending(store) }
+        await #expect(throws: SyncError.self) { try await manager.sendTestPayload() }
+        #expect(requestCount() == 1)
+        #expect(store.pending != nil)
+
+        try manager.discardOutbox()
+        #expect(try SyncStore(file: file).pending == nil)
+        try manager.discardOutbox()
+    }
+
+    @Test func testPayloadUsesTheApprovedConnection() async throws {
+        let endpoint = try #require(URL(string: "https://example.invalid/health?team=a"))
+        let sandbox = SettingsSandbox()
+        let settings = try sandbox.approved(endpoint, metrics: ["Steps"], token: "synthetic-test")
+        WebhookProtocol.state.withLock { $0 = .init() }
+        let session = webhookSession()
+        defer { session.invalidateAndCancel() }
+        let manager = SyncManager(session: session, storeFile: URL.temporaryDirectory.appending(path: "\(UUID())/state.json"), settings: settings)
+        try await manager.sendTestPayload()
+        let request = try #require(WebhookProtocol.state.withLock { $0.requests.first })
+        #expect(request.url == endpoint)
+        #expect(request.value(forHTTPHeaderField: "X-Pulsewire-Token") == "synthetic-test")
     }
 }

@@ -59,7 +59,7 @@ struct WellnessEstimates: Codable, Equatable, Sendable {
     }
 
     var slackText: String {
-        let stressText = stress.map { "~\($0.value)" } ?? (state == "active" ? "Active" : "—")
+        let stressText = stress.map { "~\($0.value)" } ?? "—"
         return "Stress \(stressText) · Energy \(energy.map { "~\($0.value)" } ?? "—") (est.)"
     }
 

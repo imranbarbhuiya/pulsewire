@@ -23,4 +23,4 @@ No account or server is required. Health access is read-only. The journal stays 
 - [Slack, webhook sync and payloads](docs/sharing.md)
 - [Build, test and signing](docs/building.md)
 
-[Contributing](CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [MIT license](LICENSE)
+[Privacy policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [MIT license](LICENSE)

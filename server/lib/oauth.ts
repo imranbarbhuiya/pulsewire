@@ -1,24 +1,12 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import type { AuthInfo } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { eventName } from './contracts.js';
 import { limitedText, matchesSecret, type Config } from './delivery.js';
 import type { Store } from './store.js';
 
-const ACCESS_TTL_SECONDS = 30 * 86_400; // 30 days
-const REFRESH_TTL_MS = 365 * 86_400_000; // 1 year
-
-function sha256Hex(value: string) {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function escapeHtml(value: string) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+import { authorizePage, permissionForm } from './authorize.js';
+import { validOrigin } from './permissions.js';
 
 function isAllowedRedirectUri(raw: string): boolean {
   try {
@@ -39,76 +27,15 @@ const registerSchema = z.object({
   redirect_uris: z.array(z.string().refine(isAllowedRedirectUri, 'Invalid redirect_uri')).min(1).max(10)
 });
 
-function authorizePage(params: {
-  clientName: string;
-  clientId: string;
-  redirectUri: string;
-  codeChallenge: string;
-  state: string;
-  scope: string;
-  resource: string;
-  error?: string;
-}) {
-  const host = (() => {
-    try { return new URL(params.redirectUri).host; }
-    catch { return params.redirectUri; }
-  })();
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect to Pulsewire</title>
-<style>
-  :root { color-scheme: dark light; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0b0d14; color: #f4f5f8; }
-  main { width: 100%; max-width: 420px; background: #141826; border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; padding: 28px; }
-  h1 { margin: 0 0 8px; font-size: 22px; }
-  p { margin: 0 0 18px; color: #b7bfd4; line-height: 1.5; font-size: 14px; }
-  .meta { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; margin-bottom: 18px; font-size: 13px; color: #d6dceb; }
-  .meta strong { display: block; color: #fff; margin-bottom: 2px; }
-  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-  input[type=password] { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: #0c101b; color: #fff; font-size: 15px; margin-bottom: 16px; }
-  button { width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #ff6b4a; color: #0b0d14; font-weight: 700; font-size: 15px; cursor: pointer; }
-  button:hover { filter: brightness(1.06); }
-  .err { background: rgba(255,86,86,0.14); border: 1px solid rgba(255,86,86,0.35); color: #ffb4b4; border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 16px; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Connect to Pulsewire</h1>
-  <p>Enter your Pulsewire <code>MCP_TOKEN</code> to allow this assistant to read uploaded health history and scores, read and write server notes, and subscribe to enabled events. Check the redirect host before approving.</p>
-  <div class="meta">
-    <strong>${escapeHtml(params.clientName)}</strong>
-    Redirect: ${escapeHtml(host)}
-  </div>
-  ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
-  <form method="POST" action="/oauth/authorize">
-    <input type="text" name="username" value="pulsewire" autocomplete="username" hidden>
-    <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}">
-    <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}">
-    <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}">
-    <input type="hidden" name="code_challenge_method" value="S256">
-    <input type="hidden" name="state" value="${escapeHtml(params.state)}">
-    <input type="hidden" name="scope" value="${escapeHtml(params.scope)}">
-    <input type="hidden" name="resource" value="${escapeHtml(params.resource)}">
-    <label for="token">MCP Token</label>
-    <input id="token" name="token" type="password" autocomplete="current-password" required autofocus placeholder="Paste your MCP_TOKEN">
-    <button type="submit">Approve &amp; Connect</button>
-  </form>
-</main>
-</body>
-</html>`;
-}
-
 function htmlResponse(html: string, status = 200) {
   return new Response(html, {
     status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      // Omit form-action so Chrome allows multi-hop OAuth redirects (e.g. www.cursor.com -> cursor.com -> app scheme).
+      // OAuth callbacks may redirect again into an app. The form posts to the receiver itself.
       'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      // A no-referrer form POST can carry an opaque Origin. Keep the owner POST same-origin.
+      'referrer-policy': 'same-origin',
       'x-frame-options': 'DENY'
     }
   });
@@ -125,12 +52,12 @@ function corsHeaders(request: Request): Record<string, string> {
   };
 }
 
-export function verifyMcpBearer(authHeader: string | null, store: Store, config: Config): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+export function verifyMcpBearer(authHeader: string | null, store: Store, config: Config): AuthInfo | null {
+  if (!authHeader?.startsWith('Bearer ')) return null;
   const presented = authHeader.slice(7).trim();
-  if (!presented) return false;
-  if (matchesSecret(presented, config.MCP_TOKEN)) return true;
-  return store.verifyOAuthAccessToken(sha256Hex(presented));
+  if (!presented) return null;
+  const grant = store.access.resolve(presented, new URL('/api/mcp', config.PUBLIC_URL).href);
+  return grant ? { token: presented, clientId: grant.clientId, scopes: ['mcp'] } : null;
 }
 
 export async function handleOAuth(request: Request, url: URL, store: Store, config: Config): Promise<Response | null> {
@@ -142,6 +69,8 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request) });
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
     return Response.json({
+      pulsewire_permissions: 1,
+      pulsewire_oauth_ready: Boolean(config.MCP_APPROVAL_TOKEN || config.MANAGEMENT_TOKEN),
       pulsewire_events: config.MCP_EVENTS_ENABLED === 'true' ? eventName.options : [],
       resource: `${origin}/api/mcp`,
       authorization_servers: [origin],
@@ -187,63 +116,66 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
     }, { status: 201, headers: corsHeaders(request) });
   }
 
-  // Authorization Endpoint (GET form + POST approval)
+  // The MCP transport scope cannot authorize data. Only a selection in the owner's POST can.
   if (path === '/oauth/authorize') {
-    if (request.method === 'GET') {
-      const clientId = url.searchParams.get('client_id') ?? '';
-      const redirectUri = url.searchParams.get('redirect_uri') ?? '';
-      const responseType = url.searchParams.get('response_type') ?? '';
-      const codeChallenge = url.searchParams.get('code_challenge') ?? '';
-      const method = url.searchParams.get('code_challenge_method') ?? '';
-      const state = url.searchParams.get('state') ?? '';
-      const scope = url.searchParams.get('scope') ?? 'mcp';
-      const resource = url.searchParams.get('resource') ?? `${origin}/api/mcp`;
-
-      const client = store.getOAuthClient(clientId);
-      if (!client || !client.redirectUris.includes(redirectUri)) {
-        return Response.json({ error: 'invalid_client', error_description: 'Unknown client_id or redirect_uri' }, { status: 400 });
-      }
-      if (responseType !== 'code' || method !== 'S256' || codeChallenge.length < 32 || codeChallenge.length > 128) {
-        return Response.json({ error: 'invalid_request', error_description: 'PKCE S256 authorization code flow required' }, { status: 400 });
-      }
-      return htmlResponse(authorizePage({ clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource }));
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
     }
-
-    if (request.method === 'POST') {
-      const reqOrigin = request.headers.get('origin');
-      if (reqOrigin && reqOrigin !== origin) {
-        return Response.json({ error: 'Origin rejected' }, { status: 403 });
-      }
-      const raw = await limitedText(request, 16_384);
-      const form = new URLSearchParams(raw);
-      const clientId = form.get('client_id') ?? '';
-      const redirectUri = form.get('redirect_uri') ?? '';
-      const codeChallenge = form.get('code_challenge') ?? '';
-      const method = form.get('code_challenge_method') ?? '';
-      const state = form.get('state') ?? '';
-      const scope = form.get('scope') ?? 'mcp';
-      const resource = form.get('resource') ?? `${origin}/api/mcp`;
-      const token = (form.get('token') ?? '').trim();
-
-      const client = store.getOAuthClient(clientId);
-      if (!client || !client.redirectUris.includes(redirectUri) || method !== 'S256' || codeChallenge.length < 32) {
-        return Response.json({ error: 'invalid_request' }, { status: 400 });
-      }
-      if (!matchesSecret(token, config.MCP_TOKEN)) {
-        return htmlResponse(authorizePage({
-          clientName: client.clientName, clientId, redirectUri, codeChallenge, state, scope, resource,
-          error: 'Invalid MCP_TOKEN. Check your Pulsewire server secret and try again.'
-        }), 401);
-      }
-      const code = randomBytes(32).toString('base64url');
-      store.createOAuthCode(sha256Hex(code), clientId, redirectUri, codeChallenge, resource || null);
-      const dest = new URL(redirectUri);
-      dest.searchParams.set('code', code);
-      if (state) dest.searchParams.set('state', state);
-      return new Response(null, { status: 302, headers: { location: dest.toString() } });
+    const post = request.method === 'POST';
+    const reqOrigin = request.headers.get('origin');
+    if (post && ((reqOrigin && reqOrigin !== origin) || request.headers.get('sec-fetch-site') === 'cross-site')) {
+      return Response.json({ error: 'Origin rejected' }, { status: 403 });
     }
-
-    return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
+    if (post && request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/x-www-form-urlencoded') {
+      return new Response(null, { status: 415 });
+    }
+    const form = post ? new URLSearchParams(await limitedText(request, 16_384)) : url.searchParams;
+    const clientId = form.get('client_id') ?? '';
+    const redirectUri = form.get('redirect_uri') ?? '';
+    const codeChallenge = form.get('code_challenge') ?? '';
+    const state = form.get('state') ?? '';
+    const scope = form.get('scope') ?? 'mcp';
+    const resource = form.get('resource') ?? `${origin}/api/mcp`;
+    const client = store.getOAuthClient(clientId);
+    if (!client || !client.redirectUris.includes(redirectUri) || !isAllowedRedirectUri(redirectUri)) {
+      return Response.json({ error: 'invalid_client' }, { status: 400 });
+    }
+    if ((!post && form.get('response_type') !== 'code') || form.get('code_challenge_method') !== 'S256' ||
+        !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) || state.length > 4096) {
+      return Response.json({ error: 'invalid_request' }, { status: 400 });
+    }
+    if (scope !== 'mcp') return Response.json({ error: 'invalid_scope' }, { status: 400 });
+    if (resource !== `${origin}/api/mcp` || form.getAll('resource').length > 1) {
+      return Response.json({ error: 'invalid_target' }, { status: 400 });
+    }
+    const dest = new URL(redirectUri);
+    if (state) dest.searchParams.set('state', state);
+    if (post && form.get('decision') === 'deny') {
+      dest.searchParams.set('error', 'access_denied');
+      return new Response(null, { status: 302, headers: { location: dest.href } });
+    }
+    const render = (error?: string, status = 200) => htmlResponse(authorizePage({
+      clientName: client.clientName, clientId, redirectUri, codeChallenge, state, resource, error,
+      events: config.MCP_EVENTS_ENABLED === 'true', ready: Boolean(config.MCP_APPROVAL_TOKEN || config.MANAGEMENT_TOKEN)
+    }), status);
+    if (!config.MCP_APPROVAL_TOKEN && !config.MANAGEMENT_TOKEN) return render('Set MANAGEMENT_TOKEN or a new MCP_APPROVAL_TOKEN on this receiver. Existing shared keys no longer work.', 503);
+    if (!post) return render();
+    const credential = form.get('token')?.trim() ?? '';
+    const approved = Boolean(config.MCP_APPROVAL_TOKEN && matchesSecret(credential, config.MCP_APPROVAL_TOKEN));
+    const reject = () => render('Check your approval code or token. Verify the receiver address before trying again.', 401);
+    if (!approved && (!config.MANAGEMENT_TOKEN || !/^pwa_[a-zA-Z0-9_-]{43}$/.test(credential))) return reject();
+    if (form.get('mode') === 'full' && form.get('confirmFull') !== 'yes') {
+      return render('Confirm full access or choose selected data.', 400);
+    }
+    const selection = permissionForm(form);
+    if (!selection || !validOrigin(selection.permissions, config)) {
+      return render('Review your selection. Once works only for current scores. Events require an allowed HTTPS callback origin.', 400);
+    }
+    const code = store.access.approve(clientId, redirectUri, codeChallenge, resource, selection,
+      approved ? null : credential);
+    if (!code) return reject();
+    dest.searchParams.set('code', code);
+    return new Response(null, { status: 302, headers: { location: dest.href } });
   }
 
   // Token Endpoint (authorization_code + refresh_token)
@@ -264,54 +196,30 @@ export async function handleOAuth(request: Request, url: URL, store: Store, conf
     }
     const grantType = params.get('grant_type');
 
+    const resource = params.get('resource') ?? `${origin}/api/mcp`;
+    const headers = corsHeaders(request);
+    if (resource !== `${origin}/api/mcp` || params.getAll('resource').length > 1) {
+      return Response.json({ error: 'invalid_target' }, { status: 400, headers });
+    }
+    if (params.has('scope') && params.get('scope') !== 'mcp') {
+      return Response.json({ error: 'invalid_scope' }, { status: 400, headers });
+    }
     if (grantType === 'authorization_code') {
       const code = params.get('code') ?? '';
       const redirectUri = params.get('redirect_uri') ?? '';
       const codeVerifier = params.get('code_verifier') ?? '';
-      if (!code || !redirectUri || !codeVerifier || !clientId) {
-        return Response.json({ error: 'invalid_request' }, { status: 400, headers: corsHeaders(request) });
+      if (!code || !redirectUri || !/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier) || !clientId) {
+        return Response.json({ error: 'invalid_request' }, { status: 400, headers });
       }
-      const record = store.consumeOAuthCode(sha256Hex(code));
-      if (!record || record.clientId !== clientId || record.redirectUri !== redirectUri) {
-        return Response.json({ error: 'invalid_grant' }, { status: 400, headers: corsHeaders(request) });
-      }
-      const computedChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
-      if (!matchesSecret(computedChallenge, record.codeChallenge)) {
-        return Response.json({ error: 'invalid_grant', error_description: 'PKCE verification failed' }, { status: 400, headers: corsHeaders(request) });
-      }
-      const accessToken = `pwat_${randomBytes(32).toString('base64url')}`;
-      const refreshToken = `pwrt_${randomBytes(32).toString('base64url')}`;
-      store.storeOAuthTokens(sha256Hex(accessToken), sha256Hex(refreshToken), clientId, 'mcp', ACCESS_TTL_SECONDS * 1000, REFRESH_TTL_MS);
-      return Response.json({
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: ACCESS_TTL_SECONDS,
-        refresh_token: refreshToken,
-        scope: 'mcp'
-      }, { headers: corsHeaders(request) });
+      const computed = createHash('sha256').update(codeVerifier).digest('base64url');
+      const result = store.access.exchange(clientId, code, redirectUri, computed, resource);
+      return result ? Response.json(result, { headers }) : Response.json({ error: 'invalid_grant' }, { status: 400, headers });
     }
-
     if (grantType === 'refresh_token') {
-      const refreshToken = params.get('refresh_token') ?? '';
-      if (!refreshToken || !clientId) {
-        return Response.json({ error: 'invalid_request' }, { status: 400, headers: corsHeaders(request) });
-      }
-      const nextAccess = `pwat_${randomBytes(32).toString('base64url')}`;
-      const nextRefresh = `pwrt_${randomBytes(32).toString('base64url')}`;
-      const rotated = store.rotateOAuthRefreshToken(
-        sha256Hex(refreshToken), clientId, sha256Hex(nextAccess), sha256Hex(nextRefresh),
-        ACCESS_TTL_SECONDS * 1000, REFRESH_TTL_MS
-      );
-      if (!rotated) {
-        return Response.json({ error: 'invalid_grant' }, { status: 400, headers: corsHeaders(request) });
-      }
-      return Response.json({
-        access_token: nextAccess,
-        token_type: 'Bearer',
-        expires_in: ACCESS_TTL_SECONDS,
-        refresh_token: nextRefresh,
-        scope: rotated.scope
-      }, { headers: corsHeaders(request) });
+      const refresh = params.get('refresh_token');
+      if (!refresh || !clientId) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+      const result = store.access.rotate(clientId, refresh, resource);
+      return result ? Response.json(result, { headers }) : Response.json({ error: 'invalid_grant' }, { status: 400, headers });
     }
 
     return Response.json({ error: 'unsupported_grant_type' }, { status: 400, headers: corsHeaders(request) });

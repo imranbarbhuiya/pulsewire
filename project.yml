@@ -30,6 +30,8 @@ targets:
     platform: iOS
     sources:
       - path: Shared
+      - path: PRIVACY.md
+        buildPhase: resources
       - path: Pulsewire
         excludes:
           - "**/*.md"
