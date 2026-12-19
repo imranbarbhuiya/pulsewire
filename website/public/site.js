@@ -183,7 +183,7 @@ const destinations = {
   watch: ['A small daily summary', 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.'],
   chat: ['Only stress and energy', 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.'],
   link: ['A destination you approve', 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.'],
-  spark: ['Full access to the receiver', 'An authorized assistant can read all stored uploads and estimates, read and write receiver notes, and subscribe to enabled events. Connect only assistants you trust. Your iPhone journal stays private.']
+  spark: ['Choose what an assistant can see', 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.']
 };
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
