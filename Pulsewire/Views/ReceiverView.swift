@@ -5,6 +5,14 @@ struct ReceiverView: View {
     @State private var token = ""
     @State private var status: ReceiverStatus?
     @State private var pending: ReceiverManagement.Action?
+    @State private var editing: AccessEditor?
+    @State private var needsRefresh = false
+    @State private var approvalExpiry: Double?
+
+    private struct AccessEditor: Identifiable {
+        let grant: AssistantGrant?
+        var id: String { grant?.id ?? "create" }
+    }
     @State private var busy = false
     @State private var notice: String?
     @State private var problem: String?
@@ -20,6 +28,7 @@ struct ReceiverView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .onChange(of: token) {
                         status = nil
+                        approvalExpiry = nil
                         notice = nil
                         problem = nil
                     }
@@ -32,19 +41,49 @@ struct ReceiverView: View {
                 Text("Verify the address before entering MANAGEMENT_TOKEN. It goes only to this receiver and is cleared when you leave. Never use a webhook or assistant token here.")
             }
             if let status {
-                Section {
-                    if status.clients.isEmpty { Text("No active OAuth connections.").foregroundStyle(.secondary) }
-                    ForEach(status.clients) { client in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(client.name).font(.headline)
-                            Text(client.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            LabeledContent("Event subscriptions", value: String(client.subscriptions))
-                            Button("Revoke Access", role: .destructive) { pending = .revoke(client) }
-                                .buttonStyle(.borderless)
+                if let grants = status.grants {
+                    Section {
+                        Button("Copy Sign-In Code", systemImage: "person.badge.key") { copyApproval() }
+                        if let approvalExpiry {
+                            Text("Copied for one minute. The code expires at " + AssistantGrant.date(approvalExpiry) + ".")
+                                .foregroundStyle(.secondary)
                         }
+                    } header: { Text("Approve in a browser") } footer: {
+                        Text("Paste this code only on this receiver’s OAuth page. It can approve any one connection within five minutes. Creating another code cancels the previous one.")
                     }
-                } header: { Text("Connected assistants") } footer: {
-                    Text("Direct connections using MCP_TOKEN aren’t listed. Rotate that secret on the receiver to end direct access.")
+                    Section {
+                        Button("Create Assistant Key", systemImage: "key.badge.plus") {
+                            editing = AccessEditor(grant: nil)
+                        }
+                        if grants.isEmpty { Text("No active connections.").foregroundStyle(.secondary) }
+                        ForEach(grants) { grant in
+                            Button {
+                                editing = AccessEditor(grant: grant)
+                            } label: {
+                                GrantRow(grant: grant)
+                            }
+                            .buttonStyle(.plain)
+                            .swipeActions {
+                                Button("Revoke", role: .destructive) { pending = .revokeGrant(grant) }
+                            }
+                        }
+                    } header: { Text("Connected assistants") } footer: {
+                        Text("Open a connection to review, reduce or revoke access. For assistants without OAuth, create a separate key for each one.")
+                    }
+                } else {
+                    Section {
+                        ForEach(status.clients) { client in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(client.name).font(.headline)
+                                Text(client.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                LabeledContent("Event subscriptions", value: String(client.subscriptions))
+                                Button("Revoke Access", role: .destructive) { pending = .revoke(client) }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                        Label("Update the receiver to choose permissions. This version grants full access. Shared MCP_TOKEN connections are hidden and require a token change on the server.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    } header: { Text("Older receiver") }
                 }
                 Section {
                     LabeledContent("MCP Events", value: status.eventsEnabled ? "Enabled" : "Off")
@@ -59,7 +98,7 @@ struct ReceiverView: View {
                         Button("Clear All Subscriptions", role: .destructive) { pending = .clearSubscriptions }
                     }
                 } header: { Text("Event delivery") } footer: {
-                    Text("Includes direct and older subscriptions that may not be linked to an assistant. Dates reflect retained delivery records.")
+                    Text("Clearing subscriptions stops queued events. Past delivery dates remain visible.")
                 }
                 Section {
                     Button("Erase Uploaded History", role: .destructive) { pending = .eraseHistory }
@@ -75,6 +114,22 @@ struct ReceiverView: View {
         .privacySensitive()
         .onDisappear { close() }
         .onChange(of: phase) { if phase == .background { close() } }
+        .sheet(item: $editing, onDismiss: {
+            if needsRefresh, !token.isEmpty {
+                needsRefresh = false
+                status = nil
+                perform()
+            }
+        }) { editor in
+            if let status, !token.isEmpty {
+                AssistantAccessView(
+                    manager: ReceiverManagement(setup: setup, token: token.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    grant: editor.grant,
+                    origins: status.eventOrigins ?? [],
+                    onChange: { needsRefresh = true }
+                )
+            }
+        }
         .alert(item: $pending) { action in
             Alert(title: Text(action.title + "?"), message: Text(action.detail + "\n\n" + setup.resource.absoluteString),
                   primaryButton: .destructive(Text(action.title)) { perform(action) }, secondaryButton: .cancel())
@@ -91,8 +146,32 @@ struct ReceiverView: View {
         operation = nil
         token = ""
         pending = nil
+        editing = nil
+        needsRefresh = false
+        approvalExpiry = nil
         status = nil
         busy = false
+    }
+
+    private func copyApproval() {
+        guard !busy else { return }
+        let manager = ReceiverManagement(setup: setup, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
+        busy = true
+        problem = nil
+        approvalExpiry = nil
+        operation = Task {
+            defer { if !Task.isCancelled { busy = false } }
+            do {
+                let result = try await manager.approval()
+                try Task.checkCancellation()
+                UIPasteboard.general.setItems([["public.utf8-plain-text": result.code]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+                approvalExpiry = result.expiresAt
+                UIAccessibility.post(notification: .announcement, argument: "Sign-in code copied")
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
     }
 
     private func perform(_ action: ReceiverManagement.Action? = nil) {
@@ -124,7 +203,7 @@ struct ReceiverView: View {
 private extension ReceiverManagement.Action {
     var title: String {
         switch self {
-        case .revoke: "Revoke Access"
+        case .revoke, .revokeGrant: "Revoke Access"
         case .clearSubscriptions: "Clear All Subscriptions"
         case .eraseHistory: "Erase Uploaded History"
         }
@@ -133,6 +212,7 @@ private extension ReceiverManagement.Action {
     var detail: String {
         switch self {
         case .revoke(let client): "Disconnect \(client.name) and remove its linked subscriptions. Copies already received by the assistant remain."
+        case .revokeGrant(let grant): "Disconnect \(grant.name) and remove this connection’s subscriptions. Copies already received by the assistant remain."
         case .clearSubscriptions: "Stop all event subscriptions and queued retries, including those belonging to other clients. Assistants retain access."
         case .eraseHistory: "Permanently delete uploaded Health readings and estimates on this server. This cannot be undone. Apple Health, local reports and third-party copies stay unchanged."
         }
@@ -140,9 +220,32 @@ private extension ReceiverManagement.Action {
 
     var success: String {
         switch self {
-        case .revoke: "Access revoked."
+        case .revoke, .revokeGrant: "Access revoked."
         case .clearSubscriptions: "Subscriptions cleared."
         case .eraseHistory: "Uploaded history erased."
         }
+    }
+}
+
+private struct GrantRow: View {
+    let grant: AssistantGrant
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(grant.name, systemImage: grant.kind == "key" ? "key" : "person.badge.shield.checkmark")
+                    .font(.headline)
+                if let host = grant.redirectHost {
+                    Text(host).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Text(grant.permissions.summary).font(.subheadline)
+                    .foregroundStyle(grant.permissions == .full ? Color.orange : Color.accentColor)
+                Text(grant.expiry).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 }

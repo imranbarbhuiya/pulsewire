@@ -1,40 +1,46 @@
-# Granular assistant access
+# Assistant permissions
 
-**Proposal for review.** The current receiver grants full MCP access. It can expose all retained uploads and estimates, server notes and enabled events. Until narrower grants ship, connect only a client you trust with all of that data. The private iPhone journal is never uploaded.
+Each OAuth approval or assistant key creates one connection. A new approval leaves every earlier connection active. Check **Settings → Assistants & MCP → Manage Receiver** for the other connections if you want to reduce access.
 
-## What someone would see
+## Choose what to share
 
-When connecting an assistant, show its registered client name, redirect host and receiver address on the receiver’s authorization screen. Explain that a client name is self-reported. Show what the assistant requested, what will actually be shared and when access ends. A request alone grants nothing.
+The default is **Selected data** with no permissions enabled. Only turn on what the assistant needs. For a quick energy check, choose **Energy** and **Once**. Asking for the tool list, an unavailable score or an unauthorized field does not use up that request.
 
-For “How much energy do I have today?”, offer **Current energy** and **Current stress** as separate switches. Suggest just the requested score, or both if the client requests a general wellness check-in. Show the latest available value and freshness, without disclosing raw readings, activity, source, baseline or other scores. Leave the other permissions off.
+| Permission | What the assistant can do |
+| --- | --- |
+| Current scores | Read energy, stress or both, with freshness. No timestamps, context, other scores or measurements. Expired and missing values both appear unavailable. |
+| Score trends | See daily values and averages for selected scores over up to 7 or 30 UTC dates including today. Averages use the latest comparable algorithm. |
+| Daily summaries | Read selected sleep duration, heart, vitals or activity summaries over up to 7 or 30 UTC dates. Sleep splits at midnight. Individual samples, sources, timestamps and notes are omitted. A daily statistic can reflect one measurement. Pulse medians require at least three readings. |
+| Individual readings | Get the latest reading of each selected metric, potentially of any age, or request readings within a rolling 7 or 30 days. Includes times, values, units and IDs. History includes matching changes and deletions. |
+| Read receiver notes | Read notes and tags from the last 7 or 30 days. Notes may contain sensitive details. |
+| Add receiver notes | Add notes visible to authorized readers, without receiving read access. Assistants should treat these as untrusted text. New notes identify a writer by a pseudonymous label. |
+| Event notifications | Receive score-update notices or changes to selected metrics at one approved HTTPS origin. Includes identifiers, times, matching names and counts. Reading a value requires separate permission. |
 
-Offer **Once**, **7 days**, and **30 days**. A one-time grant allows a single successful score read. A recurring routine needs an explicit duration. Use separate controls for how far back the assistant can look and how long it can keep asking.
+**Full access** is an explicit alternative. It includes all retained and future receiver uploads, individual measurements, sources, score context, history, sync metadata, reading and adding notes, and all enabled MCP Events at allowlisted origins. It never grants management or upload access, permission to edit Apple Health, or access to the iPhone journal. A full-access connection will see new categories if you later upload them.
 
-| Optional permission | Limit chosen by the owner | Example |
-| --- | --- | --- |
-| Score trends | Specific scores and a rolling 7 or 30 days | Compare energy across the week |
-| Daily summaries | Selected categories and a rolling 7 or 30 days | Compare nightly sleep duration without revealing each stage |
-| Individual readings | Exact metric names, latest only or a rolling 7 or 30 days | Read the latest heart rate |
-| Read receiver notes | Separate switch and lookback | Include recent context in a recap |
-| Add receiver notes | Separate switch, no implied read access | Log a late meal |
-| Event notifications | Specific event, allowed metrics and approved callback origin | Notify a routine when a new sleep record arrives |
+## How long access lasts
 
-People can cancel, approve less than requested, or decline entirely. Adding a category in Apple Health or reviewing a custom webhook never gives an assistant a new permission. Under **Manage Receiver**, show each grant’s recipient, permissions, expiry and last use. Let the owner narrow or revoke it. Broader access always requires a new approval. Copies already obtained by a recipient cannot be recalled.
+- **Once** permits one successful current-score request within ten minutes. The response can include both scores if you chose both. It has no refresh token, history or events.
+- **7 days** and **30 days** limit how long the assistant can keep asking. History windows separately control the age of the data visible on each request.
+- **Until revoked** has no scheduled end. OAuth connections may still need sign-in after a year without refreshing. Assistant keys work until their connection ends.
 
-## Enforcement in the receiver
+OAuth clients use the transport scope `mcp`. The receiver checks the grant for every tool and event, including direct calls by name. OAuth access tokens last at most an hour, with rotating refresh tokens bounded by the original approval. Reusing a spent refresh token disconnects the affected connection. Each key is an independent bearer secret. Keep it in the assistant’s secure credential storage.
 
-- Store each grant against a receiver, OAuth client and grant ID. Bind the authorization code, short-lived access token, rotating refresh token, and event subscriptions to that grant. Refresh can never extend the original deadline or add privileges. Consume a one-time grant atomically. Disable refresh and events for one-time reads.
-- Keep the MCP transport scope separate from data permissions. Older clients that only request `mcp` still see the owner’s permission screen. A token without a valid grant cannot read health data. Never use a client’s requested fields as evidence of consent.
-- Add a narrow current-score tool. Allow only the approved score values and freshness. Omit exact timestamps by default. Do not serialize the entire phone snapshot. Missing and stale values should reveal no activity or calibration details.
-- Authorize every request before reading data. Filter in storage before aggregation, pagination or counting. Apply the lookback to measurement dates, including late uploads, and prevent boundary-spanning samples from exposing prohibited times. Restrict both the inputs and returned fields of summaries. A sleep-only summary cannot include workout totals, notes, source IDs or HRV.
-- Treat omitted or empty metric lists as “all permitted metrics.” Reject explicit out-of-scope fields and unknown permissions. Scope and version cursors to the grant, reject replay across clients, and avoid leaking hidden revisions through totals, deletion IDs, empty pages or cursor gaps.
-- Remove embedded snapshots from `get_sync_status`, `get_latest_health` and `get_health_changes` unless separately allowed. Filter sync metadata, counts, context, averages, trend inputs and nested notes. Keep tool listings, text output and structured output consistent. Check authorization even if a hidden tool is called by name.
-- Require separate permission to subscribe. Intersect event filters with approved metrics at subscription, queueing and each delivery attempt. Recompute counts from visible changes only. Drop empty events, expire subscriptions no later than the grant, and discard pending deliveries when permission ends. Keep callback verification, signing and origin checks.
-- Keep owner operations and uploads outside MCP. Never give a client a management or ingest credential. Record grant changes, expiry and use without tokens, measurements, note text or private URLs.
+## Review or stop access
 
-## Migration and release checks
+1. In **Manage Receiver**, verify your server, enter its `MANAGEMENT_TOKEN` and tap **Load Connections**. The list shows each active OAuth connection and key, its approved data, expiry and last use. OAuth names are supplied by the client. Check the return host and identifiers as well.
+2. Open a connection. Remove permissions, shorten the history window or shorten its remaining lifetime. Tap **Reduce Access**. Latest-only readings can be older than a bounded window, so switching between those two choices requires a new approval.
+3. **Revoke Access** ends just that connection, including its refresh token. Reducing or revoking clears the connection’s subscriptions, pending retries and cursors. Reconnect or resubscribe if needed. An in-flight request can finish. Recipients may retain previous copies.
+4. If a credential was exposed, revoke its connection immediately. For a compromised owner credential, rotate the corresponding Worker secret, replace any unused sign-in code and review every connection. Rotation alone does not revoke existing grants.
 
-1. Show an upgrade notice explaining that broad access will stop. Require a new approval for legacy OAuth clients. Invalidate old refresh tokens, subscriptions and queued callbacks at cutover.
-2. Replace shared bearer access with individually revocable, scoped client keys for non-OAuth assistants. A shared key cannot identify recipients. Disable the legacy full-access path at cutover, including fallback through older endpoints.
-3. Test two clients with disjoint grants against every tool, output format, omitted filters, nested fields, late readings, deletions, cursor replay and cross-client event delivery. Verify narrowing, concurrent one-time reads, expiry, token rotation, revoked retries and upgrades all fail closed.
-4. Publish the new permission screen, owner controls, policy and migration guide together. A phone connected to an older receiver must keep warning that access is broad.
+The independent operator-configured notification webhook is outside these grants. Disable that webhook separately. Pausing uploads, removing a Health category or clearing subscriptions leaves existing assistant access intact.
+
+## Upgrading a receiver
+
+The new receiver **ends older OAuth sessions and removes unscoped subscriptions and pending MCP event retries** on first initialization. It rejects the shared `MCP_TOKEN` for both authorization and data access. No previous permission is assumed. Uploaded history, notes and the separate routine webhook are preserved.
+
+1. Generate a new, unique `MANAGEMENT_TOKEN` for iPhone owner controls and short-lived sign-in codes. Alternatively, set a new `MCP_APPROVAL_TOKEN` for browser approval. Never reuse a previously shared secret. The receiver can accept phone uploads without either owner secret.
+2. Deploy the [receiver](assistants.md#deploy-the-receiver) before connecting clients. Remove the old `MCP_TOKEN` secret. Update the iPhone app and check the receiver version under **Check server & events**. If the app requests webhook review, approve the address and metric selection separately.
+3. Reconnect each assistant with OAuth or an individual key, subscribe again if needed and begin pagination without an old cursor. Test one connection with current scores only before giving any client broader access.
+
+The public website hosts no receiver and accepts no Health uploads.

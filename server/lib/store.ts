@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { AccessStore } from './access.js';
+import { dayMs, summaryMetrics, type Grant, type Selection } from './permissions.js';
 import {
   estimates, sample, metric, timestamp, eventName, type EventName,
   type ChangesQuery, type DailySummaryQuery, type HealthNotesQuery,
@@ -11,10 +13,16 @@ export interface SqlDriver {
   transaction<T>(fn: () => T): T;
 }
 
-// Unowned subscriptions keep their original ID; OAuth-owned ones hash their client in, so clients cannot collide.
-export function subscriptionId(url: string, types: string[], name: EventName, owner: string | null = null) {
+// Independent approvals may have identical clients, endpoints and filters.
+export function subscriptionId(url: string, types: string[], name: EventName, owner: string) {
   const identity = ['personal', url, name, [...new Set(types)].sort()];
-  return createHash('sha256').update(JSON.stringify(owner === null ? identity : [...identity, owner])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([...identity, owner])).digest('hex');
+}
+
+// Keep retries stable without exposing the ingest id across restricted subscriptions.
+function localBatchId(target: string, batch: string) {
+  const hex = createHash('sha256').update(target).update(batch).digest('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), '8' + hex.slice(13, 16), '8' + hex.slice(17, 20), hex.slice(20, 32)].join('-');
 }
 
 const eventSchema = z.object({
@@ -43,7 +51,8 @@ const contextNoteRow = z.object({
   id: z.uuid(),
   timestamp: z.string(),
   tags: z.array(z.string()),
-  note: z.string()
+  note: z.string(),
+  author: z.string().optional()
 });
 export type Delivery = z.infer<typeof deliverySchema>;
 
@@ -186,8 +195,16 @@ function placeholders(count: number): string {
   return Array.from({ length: count }, () => '?').join(', ');
 }
 
+// Old rows predate end_ms. Unknown intervals do not qualify for bounded reads.
+const sampleEnd = `COALESCE(end_ms, CASE WHEN json_extract(data, '$.endTimestamp') IS NULL THEN timestamp_ms
+  ELSE ROUND((julianday(json_extract(data, '$.endTimestamp')) - 2440587.5) * 86400000) END)`;
+export type Window = { start: number; end: number };
+
 export class Store {
+  readonly access: AccessStore;
+
   constructor(readonly sql: SqlDriver) {
+    this.access = new AccessStore(sql);
     this.init();
   }
 
@@ -199,11 +216,18 @@ export class Store {
     if (!columns.includes('event_name')) {
       this.sql.exec("ALTER TABLE subscriptions ADD COLUMN event_name TEXT NOT NULL DEFAULT 'health.updated'");
     }
-    // NULL marks subscriptions made with MCP_TOKEN or before ownership existed. Only MCP_TOKEN can manage them.
+    // Keep client ownership for backwards-compatible client-wide revocation.
     if (!columns.includes('owner_client_id')) {
       this.sql.exec('ALTER TABLE subscriptions ADD COLUMN owner_client_id TEXT');
     }
     this.sql.exec('CREATE INDEX IF NOT EXISTS subscriptions_owner ON subscriptions (owner_client_id)');
+    if (!this.sql.exec('PRAGMA table_info(samples)').some(row => row.name === 'end_ms')) {
+      this.sql.exec('ALTER TABLE samples ADD COLUMN end_ms INTEGER');
+    }
+    if (!this.sql.exec('PRAGMA table_info(context_notes)').some(row => row.name === 'author')) {
+      this.sql.exec('ALTER TABLE context_notes ADD COLUMN author TEXT');
+    }
+    this.access.init();
   }
 
   async ingest(id: string, digest: string, body: Payload, grokEnabled: boolean, eventsEnabled = true) {
@@ -268,10 +292,11 @@ export class Store {
         if (seenSamples.has(key)) throw new Error('Duplicate sample in batch');
         seenSamples.add(key);
         this.sql.exec(
-          `INSERT INTO samples(type, id, timestamp_ms, data, deleted, revision)
-           VALUES (?, ?, ?, ?, 0, ?)
+          `INSERT INTO samples(type, id, timestamp_ms, data, deleted, revision, end_ms)
+           VALUES (?, ?, ?, ?, 0, ?, ?)
            ON CONFLICT(type, id) DO UPDATE SET
              timestamp_ms = excluded.timestamp_ms,
+             end_ms = excluded.end_ms,
              data = excluded.data,
              revision = excluded.revision
            WHERE samples.deleted = 0`,
@@ -279,7 +304,8 @@ export class Store {
           item.id,
           Date.parse(item.timestamp),
           JSON.stringify(item),
-          newRevision
+          newRevision,
+          Date.parse(item.endTimestamp ?? item.timestamp)
         );
       }
 
@@ -294,7 +320,7 @@ export class Store {
            ON CONFLICT(type, id) DO UPDATE SET
              deleted = 1,
              data = NULL,
-             timestamp_ms = NULL,
+             end_ms = ${sampleEnd},
              revision = excluded.revision`,
           item.type,
           item.id,
@@ -311,14 +337,14 @@ export class Store {
           );
         }
         const subs = eventsEnabled ? this.sql.exec(
-          'SELECT id, metrics, event_name FROM subscriptions WHERE expires_at_ms > ?',
+          'SELECT id, metrics, event_name, url, grant_id, owner_client_id FROM subscriptions WHERE expires_at_ms > ?',
           nowMs
         ) : [];
         for (const sub of subs) {
           const subMetrics = z.array(z.string()).parse(JSON.parse(String(sub['metrics'])));
           const matches = sub['event_name'] === 'wellness.updated' ? body.estimates !== undefined
             : subMetrics.length === 0 || subMetrics.some(type => changedSet.has(type));
-          if (matches) {
+          if (matches && this.visibleEvent(sub, newRevision, nowMs)) {
             this.sql.exec(
               'INSERT INTO deliveries(event_id, target, next_attempt_ms) VALUES (?, ?, ?)',
               id,
@@ -333,15 +359,15 @@ export class Store {
     });
   }
 
-  async latest(types: string[]) {
+  async latest(types: string[], window?: Window) {
     const filterSql = types.length ? `AND type IN (${placeholders(types.length)})` : '';
     const rows = this.sql.exec(
       `SELECT data FROM (
          SELECT data, ROW_NUMBER() OVER (PARTITION BY type ORDER BY timestamp_ms DESC, id DESC) AS rn
          FROM samples
-         WHERE deleted = 0 ${filterSql}
+         WHERE deleted = 0 ${filterSql} ${window ? `AND timestamp_ms >= ? AND ${sampleEnd} <= ?` : ''}
        ) WHERE rn = 1`,
-      ...types
+      ...types, ...(window ? [window.start, window.end] : [])
     );
     return rows.map(row => sample.parse(JSON.parse(String(row['data']))));
   }
@@ -363,13 +389,17 @@ export class Store {
     };
   }
 
-  async history(input: HistoryQuery) {
+  async history(input: HistoryQuery, window?: Window) {
     const cursor = input.cursor
       ? z.object({ timestamp, id: z.uuid(), type: z.string() })
         .parse(JSON.parse(Buffer.from(input.cursor, 'base64url').toString()))
       : undefined;
     const params: unknown[] = [Date.parse(input.from), Date.parse(input.to)];
     let where = 'WHERE deleted = 0 AND timestamp_ms BETWEEN ? AND ?';
+    if (window) {
+      where += ` AND timestamp_ms >= ? AND ${sampleEnd} <= ?`;
+      params.push(window.start, window.end);
+    }
     if (input.metrics.length) {
       where += ` AND type IN (${placeholders(input.metrics.length)})`;
       params.push(...input.metrics);
@@ -392,13 +422,17 @@ export class Store {
     return { samples, nextCursor };
   }
 
-  async changes(input: ChangesQuery) {
+  async changes(input: ChangesQuery, window?: Window) {
     const position = z.object({ revision: z.string().regex(/^\d+$/), id: z.uuid(), type: metric });
     const cursor = input.cursor
       ? position.parse(JSON.parse(Buffer.from(input.cursor, 'base64url').toString()))
       : undefined;
     const params: unknown[] = [];
     const clauses: string[] = [];
+    if (window) {
+      clauses.push(`timestamp_ms >= ? AND ${sampleEnd} <= ?`);
+      params.push(window.start, window.end);
+    }
     if (cursor) {
       clauses.push('(revision, id, type) > (?, ?, ?)');
       params.push(Number(cursor.revision), cursor.id, cursor.type);
@@ -432,7 +466,7 @@ export class Store {
         ? Buffer.from(JSON.stringify({ revision: last.revision, id: last.id, type: last.type })).toString('base64url')
         : input.cursor ?? null,
       hasMore: parsed.length > input.limit,
-      estimates: await this.estimates()
+      estimates: window ? undefined : await this.estimates()
     };
   }
 
@@ -462,29 +496,64 @@ export class Store {
     };
   }
 
-  async subscribe(url: string, secret: string, types: string[], ttlMs: number, name: EventName = 'health.updated', owner: string | null = null) {
+  private visibleEvent(sub: Record<string, unknown>, revision: number, now: number) {
+    const grant = this.access.find(String(sub.grant_id));
+    if (!grant || grant.clientId !== sub.owner_client_id || grant.once) return null;
+    const p = grant.permissions;
+    if (p.mode === 'full') return { full: true } as const;
+    if (!p.eventOrigin || p.eventOrigin !== new URL(String(sub.url)).origin) return null;
+    if (sub.event_name === 'wellness.updated') {
+      if (!p.wellnessEvents) return null;
+      const recent = this.sql.exec(`SELECT 1 FROM batches b JOIN events e ON b.id = e.id
+        WHERE e.sequence = ? AND b.calculated_at_ms BETWEEN ? AND ?`, revision, grant.createdAt, now);
+      return recent.length ? { full: false, metrics: [], sampleCount: 0, deletionCount: 0, estimatesUpdated: true } as const : null;
+    }
+    const types = z.array(metric).parse(JSON.parse(String(sub.metrics)));
+    if (!types.length || !types.every(t => p.eventMetrics.includes(t))) return null;
+    // Only count selected changes measured since approval. Recheck the current revision on
+    // retries so a superseded, erased or out-of-window record cannot wake the assistant.
+    const counts = this.sql.exec(`SELECT type, SUM(1-deleted) AS added, SUM(deleted) AS removed FROM samples
+      WHERE revision = ? AND timestamp_ms >= ? AND ${sampleEnd} <= ?
+        AND type IN (${placeholders(types.length)}) GROUP BY type ORDER BY type`, revision, grant.createdAt, now, ...types);
+    if (!counts.length) return null;
+    return { full: false, metrics: counts.map(row => String(row.type)),
+      sampleCount: counts.reduce((sum, row) => sum + Number(row.added), 0),
+      deletionCount: counts.reduce((sum, row) => sum + Number(row.removed), 0) } as const;
+  }
+
+  async subscribe(url: string, secret: string, types: string[], ttlMs: number, name: EventName, grant: Grant) {
     const normalized = [...new Set(types)].sort();
-    const id = subscriptionId(url, normalized, name, owner);
+    const id = subscriptionId(url, normalized, name, grant.id);
+    const active = this.access.find(grant.id);
+    if (!active || active.version !== grant.version || active.once || active.clientId !== grant.clientId) {
+      throw new Error('Approval expired');
+    }
+    const p = active.permissions;
+    if (p.mode === 'custom' && (p.eventOrigin !== new URL(url).origin ||
+        (name === 'wellness.updated' ? !p.wellnessEvents : !types.length || !types.every(t => p.eventMetrics.some(v => v === t))))) {
+      throw new Error('Event outside grant');
+    }
     const now = Date.now();
-    const expiresMs = now + ttlMs;
+    const expiresMs = Math.min(now + ttlMs, active.expiresAt);
     return this.sql.transaction(() => {
       // An expired subscription may still have retries awaiting daily cleanup. Never replay them.
       this.sql.exec('DELETE FROM deliveries WHERE target = ? AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = ? AND expires_at_ms > ?)', id, id, now);
       const saved = this.sql.exec(
-        'INSERT INTO subscriptions(id, url, secret, metrics, event_name, expires_at_ms, owner_client_id) VALUES (?, ?, ?, ?, ?, ?, ?) '
+        'INSERT INTO subscriptions(id, url, secret, metrics, event_name, expires_at_ms, owner_client_id, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
         + 'ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expires_at_ms = excluded.expires_at_ms '
-        + 'WHERE subscriptions.owner_client_id IS excluded.owner_client_id RETURNING id',
-        id, url, secret, JSON.stringify(normalized), name, expiresMs, owner
+        + 'WHERE subscriptions.owner_client_id = excluded.owner_client_id AND subscriptions.grant_id = excluded.grant_id RETURNING id',
+        id, url, secret, JSON.stringify(normalized), name, expiresMs, grant.clientId, grant.id
       );
       if (!saved.length) throw new Error('Subscription belongs to another client');
       return { id, refreshBefore: new Date(expiresMs).toISOString(), cursor: null, truncated: false };
     });
   }
 
-  async unsubscribe(url: string, types: string[], name: EventName = 'health.updated', owner: string | null = null) {
-    const id = subscriptionId(url, types, name, owner);
+  async unsubscribe(url: string, types: string[], name: EventName, grant: Grant) {
+    const id = subscriptionId(url, types, name, grant.id);
     return this.sql.transaction(() => {
-      const removed = this.sql.exec('DELETE FROM subscriptions WHERE id = ? AND owner_client_id IS ? RETURNING id', id, owner);
+      const removed = this.sql.exec('DELETE FROM subscriptions WHERE id = ? AND grant_id = ? AND owner_client_id = ? RETURNING id',
+        id, grant.id, grant.clientId);
       if (removed.length > 0) {
         this.sql.exec('DELETE FROM deliveries WHERE target = ?', id);
         return true;
@@ -548,15 +617,26 @@ export class Store {
         );
         if (!updated.length) continue;
         const row = updated[0]!;
-        const ev = this.sql.exec('SELECT id, created_at, data FROM events WHERE id = ?', candidate.event_id)[0]!;
+        const ev = this.sql.exec('SELECT id, created_at, data, sequence FROM events WHERE id = ?', candidate.event_id)[0]!;
         const sub = candidate.target === 'grok'
           ? undefined
-          : this.sql.exec('SELECT url, secret, metrics, event_name FROM subscriptions WHERE id = ?', candidate.target)[0];
+          : this.sql.exec('SELECT url, secret, metrics, event_name, grant_id, owner_client_id FROM subscriptions WHERE id = ?', candidate.target)[0];
         const name = eventName.parse(sub?.['event_name'] ?? 'health.updated');
         const filter = sub ? z.array(z.string()).parse(JSON.parse(String(sub['metrics']))) : [];
         const stored = JSON.parse(String(ev['data']));
         const data = eventSchema.shape.data.parse(stored);
-        if (name === 'wellness.updated') {
+        const visible = sub ? this.visibleEvent(sub, Number(ev.sequence), nowMs) : null;
+        if (candidate.target !== 'grok' && !visible) {
+          this.sql.exec('DELETE FROM deliveries WHERE event_id = ? AND target = ?', candidate.event_id, candidate.target);
+          continue;
+        }
+        if (visible && !visible.full) {
+          data.batchId = localBatchId(candidate.target, data.batchId);
+          data.metrics = [...visible.metrics];
+          data.sampleCount = visible.sampleCount;
+          data.deletionCount = visible.deletionCount;
+          if (name === 'health.updated') delete data.estimatesUpdated;
+        } else if (name === 'wellness.updated') {
           data.metrics = [];
           data.sampleCount = data.deletionCount = 0;
         } else if (filter.length) {
@@ -581,7 +661,7 @@ export class Store {
           url: sub ? String(sub['url']) : null,
           secret: sub ? String(sub['secret']) : null,
           event: {
-            eventId: name === 'wellness.updated' ? 'wellness_' + String(ev['id']) : String(ev['id']),
+            eventId: name === 'wellness.updated' ? 'wellness_' + data.batchId : data.batchId,
             name,
             timestamp: String(ev['created_at']),
             data,
@@ -595,12 +675,24 @@ export class Store {
 
   // Earlier callbacks can yield to owner actions after the batch was claimed.
   canDeliver(item: Delivery) {
-    return this.sql.exec(
-      `SELECT 1 FROM deliveries d LEFT JOIN subscriptions s ON s.id = d.target
+    const now = Date.now();
+    const row = this.sql.exec(
+      `SELECT s.url, s.metrics, s.grant_id, s.owner_client_id, s.event_name, e.sequence FROM deliveries d
+       JOIN events e ON e.id = d.event_id LEFT JOIN subscriptions s ON s.id = d.target
        WHERE d.event_id = ? AND d.target = ? AND d.lease = ? AND d.completed = 0
        AND (d.target = 'grok' OR s.expires_at_ms > ?)`,
-      item.event_id, item.target, item.lease, Date.now()
-    ).length > 0;
+      item.event_id, item.target, item.lease, now
+    )[0];
+    if (!row) return false;
+    if (item.target === 'grok') return true;
+    const visible = this.visibleEvent(row, Number(row.sequence), now);
+    if (!visible) return false;
+    if (!visible.full) {
+      item.event.data.metrics = [...visible.metrics];
+      item.event.data.sampleCount = visible.sampleCount;
+      item.event.data.deletionCount = visible.deletionCount;
+    }
+    return true;
   }
 
   async finish(item: Delivery, status: number) {
@@ -658,12 +750,11 @@ export class Store {
     this.sql.transaction(() => {
       const nowMs = Date.now();
       const cutoffMs = nowMs - 7 * 86_400_000;
-      this.sql.exec('DELETE FROM deliveries WHERE event_id IN (SELECT id FROM events WHERE created_at_ms < ?)', cutoffMs);
-      this.sql.exec('DELETE FROM events WHERE created_at_ms < ?', cutoffMs);
+      this.sql.exec('DELETE FROM deliveries WHERE event_id IN (SELECT id FROM events WHERE created_at_ms <= ?)', cutoffMs);
+      this.sql.exec('DELETE FROM events WHERE created_at_ms <= ?', cutoffMs);
       this.sql.exec('DELETE FROM subscriptions WHERE expires_at_ms <= ?', nowMs);
       this.sql.exec("DELETE FROM deliveries WHERE target <> 'grok' AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = target)");
-      this.sql.exec('DELETE FROM oauth_codes WHERE expires_at_ms <= ?', nowMs);
-      this.sql.exec('DELETE FROM oauth_tokens WHERE refresh_expires_at_ms <= ?', nowMs);
+      this.access.cleanup(nowMs);
     });
   }
 
@@ -689,75 +780,21 @@ export class Store {
     };
   }
 
-  createOAuthCode(codeHash: string, clientId: string, redirectUri: string, codeChallenge: string, resource: string | null) {
-    const expiresAtMs = Date.now() + 5 * 60_000;
-    this.sql.exec(
-      'INSERT INTO oauth_codes(code_hash, client_id, redirect_uri, code_challenge, resource, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
-      codeHash,
-      clientId,
-      redirectUri,
-      codeChallenge,
-      resource,
-      expiresAtMs
-    );
-  }
-
-  consumeOAuthCode(codeHash: string) {
-    return this.sql.transaction(() => {
-      const row = this.sql.exec(
-        'DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, redirect_uri, code_challenge, resource, expires_at_ms',
-        codeHash
-      )[0];
-      if (!row) return null;
-      const expiresAtMs = Number(row['expires_at_ms']);
-      if (expiresAtMs <= Date.now()) return null;
-      return {
-        clientId: String(row['client_id']),
-        redirectUri: String(row['redirect_uri']),
-        codeChallenge: String(row['code_challenge']),
-        resource: row['resource'] ? String(row['resource']) : null
-      };
-    });
-  }
-
-  storeOAuthTokens(accessHash: string, refreshHash: string, clientId: string, scope: string, accessTtlMs: number, refreshTtlMs: number) {
-    const nowMs = Date.now();
-    this.sql.exec(
-      `INSERT INTO oauth_tokens(access_hash, refresh_hash, client_id, scope, access_expires_at_ms, refresh_expires_at_ms, created_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      accessHash,
-      refreshHash,
-      clientId,
-      scope,
-      nowMs + accessTtlMs,
-      nowMs + refreshTtlMs,
-      nowMs
-    );
-  }
-
-  /** Returns the owning client of a live access token, or null. */
-  oauthAccessClient(accessHash: string): string | null {
-    const row = this.sql.exec(
-      'SELECT client_id, access_expires_at_ms FROM oauth_tokens WHERE access_hash = ?',
-      accessHash
-    )[0];
-    return row && Number(row['access_expires_at_ms']) > Date.now() ? String(row['client_id']) : null;
-  }
-
   managementSummary(eventsEnabled: boolean, nowMs = Date.now()) {
     const clients = this.sql.exec(
       `SELECT c.client_id, c.client_name,
          (SELECT COUNT(*) FROM subscriptions s WHERE s.owner_client_id = c.client_id AND s.expires_at_ms > ?) AS subscriptions
        FROM oauth_clients c
-       WHERE EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.client_id
+       WHERE c.redirect_uris <> '[]' AND EXISTS (SELECT 1 FROM oauth_tokens t JOIN assistant_grants g ON g.id = t.grant_id WHERE t.client_id = c.client_id AND g.expires_at_ms > ?
          AND (t.access_expires_at_ms > ? OR t.refresh_expires_at_ms > ?))
        ORDER BY c.created_at_ms, c.client_id`,
-      nowMs, nowMs, nowMs
+      nowMs, nowMs, nowMs, nowMs
     ).map(row => ({ id: String(row['client_id']), name: String(row['client_name']), subscriptions: Number(row['subscriptions']) }));
     const subscriptions = Number(this.sql.exec('SELECT COUNT(*) AS c FROM subscriptions WHERE expires_at_ms > ?', nowMs)[0]?.['c'] ?? 0);
     const activity = this.sql.exec('SELECT last_event_at_ms, last_failure_at_ms FROM event_activity WHERE id = 1')[0];
     const time = (value: unknown) => value === null || value === undefined ? null : Number(value);
     return {
+      grants: this.access.list(nowMs),
       clients,
       subscriptions,
       lastEventAt: time(activity?.['last_event_at_ms']),
@@ -770,6 +807,7 @@ export class Store {
   revokeOAuthClient(clientId: string): boolean {
     return this.sql.transaction(() => {
       if (!this.sql.exec('SELECT 1 FROM oauth_clients WHERE client_id = ?', clientId).length) return false;
+      this.access.removeClient(clientId);
       this.sql.exec('DELETE FROM oauth_tokens WHERE client_id = ?', clientId);
       this.sql.exec('DELETE FROM oauth_codes WHERE client_id = ?', clientId);
       this.sql.exec('DELETE FROM deliveries WHERE target IN (SELECT id FROM subscriptions WHERE owner_client_id = ?)', clientId);
@@ -796,33 +834,9 @@ export class Store {
       this.sql.exec('DELETE FROM deliveries');
       this.sql.exec('DELETE FROM events');
       this.sql.exec('DELETE FROM samples');
+      this.sql.exec('DELETE FROM assistant_cursors');
       this.sql.exec('DELETE FROM batches');
       this.sql.exec('UPDATE delivery_gate SET next_grok_at_ms = 0 WHERE id = 1');
-    });
-  }
-
-  rotateOAuthRefreshToken(oldRefreshHash: string, clientId: string, newAccessHash: string, newRefreshHash: string, accessTtlMs: number, refreshTtlMs: number): { scope: string } | null {
-    return this.sql.transaction(() => {
-      const row = this.sql.exec(
-        'DELETE FROM oauth_tokens WHERE refresh_hash = ? AND client_id = ? RETURNING scope, refresh_expires_at_ms',
-        oldRefreshHash,
-        clientId
-      )[0];
-      if (!row || Number(row['refresh_expires_at_ms']) <= Date.now()) return null;
-      const scope = String(row['scope']);
-      const nowMs = Date.now();
-      this.sql.exec(
-        `INSERT INTO oauth_tokens(access_hash, refresh_hash, client_id, scope, access_expires_at_ms, refresh_expires_at_ms, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        newAccessHash,
-        newRefreshHash,
-        clientId,
-        scope,
-        nowMs + accessTtlMs,
-        nowMs + refreshTtlMs,
-        nowMs
-      );
-      return { scope };
     });
   }
 
@@ -850,18 +864,25 @@ export class Store {
       }
     }
 
-    const hasCleanupWork = Number(this.sql.exec('SELECT COUNT(*) AS c FROM events')[0]?.['c'] ?? 0) > 0
-      || Number(this.sql.exec('SELECT COUNT(*) AS c FROM subscriptions')[0]?.['c'] ?? 0) > 0;
-    if (hasCleanupWork) {
-      candidates.push(nowMs + 24 * 3_600_000);
-    }
+    // Even a receiver with no uploads should retire expired codes, tokens and cursors.
+    const cleanup = this.sql.exec(`SELECT MIN(deadline) AS deadline FROM (
+      SELECT MIN(created_at_ms) + ? AS deadline FROM events
+      UNION ALL SELECT MIN(expires_at_ms) FROM subscriptions
+      UNION ALL SELECT MIN(expires_at_ms) FROM approval_code
+      UNION ALL SELECT MIN(expires_at_ms) FROM oauth_codes
+      UNION ALL SELECT MIN(expires_at_ms) FROM assistant_grants WHERE expires_at_ms < ?
+      UNION ALL SELECT MIN(refresh_expires_at_ms) FROM oauth_tokens WHERE refresh_expires_at_ms > 0
+    )`, 7 * dayMs, Number.MAX_SAFE_INTEGER)[0]?.deadline;
+    if (cleanup != null) candidates.push(Math.min(nowMs + 30 * dayMs, Number(cleanup)));
 
     if (!candidates.length) return null;
     return Math.max(nowMs + 1000, Math.min(...candidates));
   }
 
-  async dailySummary(input: DailySummaryQuery) {
-    let timeZone = input.timezone;
+  async dailySummary(input: DailySummaryQuery, selection?: Selection) {
+    // Restricted summaries use whole UTC dates so changing the time zone or slicing a day
+    // into tiny intervals cannot be used to reconstruct individual samples.
+    let timeZone = selection ? 'UTC' : input.timezone;
     if (!timeZone) {
       const tzRow = this.sql.exec('SELECT timezone FROM batches ORDER BY received_at_ms DESC LIMIT 1')[0];
       timeZone = tzRow ? String(tzRow['timezone']) : 'UTC';
@@ -869,10 +890,19 @@ export class Store {
     const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
     const toDay = (iso: string) => dayFormatter.format(new Date(iso));
 
-    const sampleRows = this.sql.exec(
-      'SELECT data FROM samples WHERE deleted = 0 AND timestamp_ms BETWEEN ? AND ? ORDER BY timestamp_ms, id',
-      Date.parse(input.from),
-      Date.parse(input.to)
+    const permitted = selection?.summaries.flatMap(category => summaryMetrics[category]);
+    const now = Date.now();
+    const start = selection ? Math.max(Math.floor(Date.parse(input.from) / dayMs) * dayMs,
+      (Math.floor(now / dayMs) - selection.summaryDays + 1) * dayMs) : Date.parse(input.from);
+    const end = selection ? Math.min((Math.floor(Date.parse(input.to) / dayMs) + 1) * dayMs - 1, now) : Date.parse(input.to);
+    const sampleRows = permitted ? this.sql.exec(
+      `SELECT data FROM samples WHERE deleted = 0 AND timestamp_ms <= ?
+       AND type IN (${placeholders(permitted.length)})
+       AND ((type = 'Sleep Analysis' AND ${sampleEnd} > ? AND ${sampleEnd} <= ?)
+         OR (timestamp_ms >= ? AND ${sampleEnd} <= ?))
+       ORDER BY timestamp_ms, id`, end, ...permitted, start, now, start, end
+    ) : this.sql.exec(
+      'SELECT data FROM samples WHERE deleted = 0 AND timestamp_ms BETWEEN ? AND ? ORDER BY timestamp_ms, id', start, end
     );
     const allSamples = sampleRows.map(row => sample.parse(JSON.parse(String(row['data']))));
 
@@ -905,7 +935,7 @@ export class Store {
       deduped.push(...(bySource.get(bestSource) ?? []));
     }
 
-    const notes = await this.getNotes({ from: input.from, to: input.to, tags: [], limit: 200 });
+    const notes = selection ? [] : await this.getNotes({ from: input.from, to: input.to, tags: [], limit: 200 });
 
     type DayAccumulator = {
       sleepIntervals: Array<{ start: number; end: number }>;
@@ -946,6 +976,18 @@ export class Store {
     for (const item of deduped) {
       const value = item.value;
       if (value === null || value === undefined || !Number.isFinite(value)) continue;
+      if (selection && item.type === 'Sleep Analysis') {
+        // Split intervals at UTC midnight. Never attribute time outside the allowed days to the first day.
+        if (!item.endTimestamp || ![1, 3, 4, 5].includes(value)) continue;
+        let left = Math.max(start, Date.parse(item.timestamp));
+        const right = Math.min(end + 1, Date.parse(item.endTimestamp));
+        while (left < right) {
+          const next = Math.min(right, (Math.floor(left / dayMs) + 1) * dayMs);
+          ensureDay(toDay(new Date(left).toISOString())).sleepIntervals.push({ start: left, end: next });
+          left = next;
+        }
+        continue;
+      }
       const dayKey = toDay(item.type === 'Sleep Analysis' ? (item.endTimestamp ?? item.timestamp) : item.timestamp);
       const day = ensureDay(dayKey);
       switch (item.type) {
@@ -992,9 +1034,11 @@ export class Store {
           date,
           sleep: acc.sleepIntervals.length ? { hours: sleep.hours, onsetAt: sleep.onsetAt, wakeAt: sleep.wakeAt } : null,
           heart: {
-            medianBpm: median(acc.hr),
-            minBpm: acc.hr.length ? round1(Math.min(...acc.hr)) : null,
-            maxBpm: acc.hr.length ? round1(Math.max(...acc.hr)) : null,
+            medianBpm: selection && acc.hr.length < 3 ? null : median(acc.hr),
+            ...(selection ? {} : {
+              minBpm: acc.hr.length ? round1(Math.min(...acc.hr)) : null,
+              maxBpm: acc.hr.length ? round1(Math.max(...acc.hr)) : null
+            }),
             restingBpm: median(acc.restingHr),
             hrvRmssdMs: median(acc.hrvRmssd),
             hrvSdnnMs: median(acc.hrvSdnn),
@@ -1020,12 +1064,61 @@ export class Store {
         };
       });
 
+    if (selection) {
+      return {
+        timezone: 'UTC',
+        days: days.map(day => Object.fromEntries([
+          ['date', day.date],
+          ...selection.summaries.map(key => [key, key === 'sleep' && day.sleep ? { hours: day.sleep.hours } : day[key]])
+        ]))
+      };
+    }
     return {
       timezone: timeZone,
       days,
       sourcesByMetric,
       note: 'Single-source provenance deduplication applied per metric to prevent double-counting overlapping HealthKit sources.'
     };
+  }
+
+  currentScores(scores: readonly ('energy' | 'stress')[], now = Date.now()) {
+    const row = this.sql.exec(`SELECT estimates FROM batches WHERE estimates IS NOT NULL AND calculated_at_ms <= ?
+      ORDER BY calculated_at_ms DESC, received_at_ms DESC LIMIT 1`, now)[0];
+    const snapshot = row && estimates.parse(JSON.parse(String(row.estimates)));
+    return Object.fromEntries(scores.map(key => {
+      const reading = snapshot?.[key];
+      const usable = reading && Date.parse(reading.measuredAt) <= now && Date.parse(reading.validUntil) > now;
+      return [key, usable ? { value: reading.value, freshness: 'current' } : { value: null, freshness: 'unavailable' }];
+    }));
+  }
+
+  scoreTrends(input: WellnessTrendsQuery, selection: Selection) {
+    const now = Date.now();
+    const cutoff = (Math.floor(now / dayMs) - Math.min(input.days, selection.trendDays) + 1) * dayMs;
+    const rows = this.sql.exec(`SELECT estimates FROM batches WHERE estimates IS NOT NULL
+      AND calculated_at_ms BETWEEN ? AND ? ORDER BY calculated_at_ms, received_at_ms`, cutoff, now);
+    const daily = new Map<string, { algorithm: string; values: Record<string, number> }>();
+    for (const row of rows) {
+      const snapshot = estimates.parse(JSON.parse(String(row.estimates)));
+      const date = new Date(snapshot.calculatedAt).toISOString().slice(0, 10);
+      const values: Record<string, number> = {};
+      for (const name of selection.trends) {
+        const value = name === 'energy' || name === 'stress'
+          ? (snapshot[name] && Date.parse(snapshot[name].measuredAt) >= cutoff && Date.parse(snapshot[name].measuredAt) <= now
+            ? snapshot[name].value : null)
+          : name === 'readiness' ? snapshot.readiness?.score
+          : name === 'trainingLoadRatio' ? snapshot.trainingLoad?.ratio : snapshot[name];
+        if (value != null) values[name] = value;
+      }
+      if (Object.keys(values).length) daily.set(date, { algorithm: snapshot.algorithm, values });
+    }
+    const latest = [...daily.values()].at(-1)?.algorithm;
+    const comparable = [...daily.values()].filter(day => day.algorithm === latest);
+    const averages = Object.fromEntries(selection.trends.map(name => {
+      const values = comparable.flatMap(day => day.values[name] ?? []);
+      return [name, values.length ? round1(values.reduce((x, y) => x + y, 0) / values.length) : null];
+    }));
+    return { days: [...daily].map(([date, day]) => ({ date, ...day.values })), averages };
   }
 
   async wellnessTrends(input: WellnessTrendsQuery) {
@@ -1098,21 +1191,24 @@ export class Store {
     };
   }
 
-  async logNote(input: LogHealthNoteInput) {
+  async logNote(input: LogHealthNoteInput, grantId?: string) {
+    // Attribution should not reveal another assistant's client name, host or access identifier.
+    const author = grantId ? 'assistant-' + createHash('sha256').update(grantId).digest('hex').slice(0, 12) : undefined;
     const id = randomUUID();
     const ts = input.timestamp ?? new Date().toISOString();
     const tsMs = Date.parse(ts);
     const normalizedTags = [...new Set(input.tags.map(t => t.toLowerCase()))].sort();
     this.sql.exec(
-      'INSERT INTO context_notes(id, timestamp_ms, timestamp, tags, note, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO context_notes(id, timestamp_ms, timestamp, tags, note, created_at_ms, author) VALUES (?, ?, ?, ?, ?, ?, ?)',
       id,
       tsMs,
       ts,
       JSON.stringify(normalizedTags),
       input.note,
-      Date.now()
+      Date.now(),
+      author ?? null
     );
-    return contextNoteRow.parse({ id, timestamp: ts, tags: normalizedTags, note: input.note });
+    return contextNoteRow.parse({ id, timestamp: ts, tags: normalizedTags, note: input.note, ...(author && { author }) });
   }
 
   async getNotes(input: HealthNotesQuery) {
@@ -1129,14 +1225,15 @@ export class Store {
     const normalizedTags = [...new Set(input.tags.map(t => t.toLowerCase()))];
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.sql.exec(
-      `SELECT id, timestamp, tags, note FROM context_notes ${where} ORDER BY timestamp_ms DESC, id DESC`,
+      `SELECT id, timestamp, tags, note, author FROM context_notes ${where} ORDER BY timestamp_ms DESC, id DESC`,
       ...params
     );
     const parsed = rows.map(row => contextNoteRow.parse({
       id: String(row['id']),
       timestamp: String(row['timestamp']),
       tags: JSON.parse(String(row['tags'])),
-      note: String(row['note'])
+      note: String(row['note']),
+      ...(typeof row.author === 'string' ? { author: row.author } : {})
     }));
     const filtered = normalizedTags.length
       ? parsed.filter(item => item.tags.some(tag => normalizedTags.includes(tag)))

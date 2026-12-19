@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct AssistantView: View {
-    @State private var address = AppSettings.shared.endpoint.flatMap {
+    @State private var address = AppSettings.webhookEndpoint(AppSettings.shared.webhookURL).flatMap {
         AssistantSetup($0.absoluteString)?.resource.absoluteString
     } ?? ""
     @State private var result: String?
@@ -33,12 +33,9 @@ struct AssistantView: View {
                         Task {
                             defer { checking = false }
                             do {
-                                let events = try await server.check()
+                                let metadata = try await server.check()
                                 guard self.server == server else { return }
-                                if let events {
-                                    result = events.isEmpty ? "Server found. MCP Events is off." :
-                                        "Server found. Available events include " + events.joined(separator: ", ") + "."
-                                } else { result = "Server found. This version doesn’t report event support." }
+                                result = metadata.connectionMessage
                             } catch {
                                 if self.server == server { result = "Couldn’t verify this server. Check the address and receiver version." }
                             }
@@ -84,7 +81,7 @@ struct AssistantView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
                 .disabled(server == nil)
             } header: { Text("Choose an assistant") } footer: {
-                Text("Once approved, the assistant can read uploaded Health history and scores, read and write server notes, and subscribe to enabled events. Your iPhone journal stays private.")
+                Text("Choose the data and duration on your receiver’s approval page. Full access includes all uploads, scores, receiver notes and enabled events. Your iPhone journal stays private.")
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -164,17 +161,19 @@ private struct AssistantConnectView: View {
                 if let copied { Label(copied, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
                 if failed { Text("Couldn’t open the app. Copy the address and use its web settings.") }
             } footer: {
-                Text("Only enter MCP_TOKEN on the authorization page at \(server.resource.host() ?? ""). Never paste credentials into chat. The webhook token is for uploads only.")
+                Text("Use a sign-in code from Manage Receiver or MCP_APPROVAL_TOKEN only on the approval page at \(server.resource.host() ?? ""). Never paste credentials into chat. The webhook token is for uploads only.")
             }
             Section {
-                Text("Ask the assistant to check get_sync_status. Confirm the last sync time before relying on its answers.")
+                Text("Ask the assistant to list its tools. If you shared current scores, ask for your latest energy or stress. A one-time approval ends after one successful score request.")
                 Button("Copy event request", systemImage: "bell.badge") {
-                    copy("Use Pulsewire MCP Events to subscribe to wellness.updated. When a new estimate arrives, check get_sync_status and summarize only fresh scores. If events are unavailable, tell me and do not schedule polling.", label: "Event request")
+                    copy("Use Pulsewire MCP Events to subscribe to wellness.updated. When a new estimate arrives, use get_current_scores if available and summarize only fresh, approved scores. If events are unavailable, tell me and do not schedule polling.", label: "Event request")
                 }
             } header: { Text("After connecting") } footer: {
-                Text("Send this request to an assistant that supports webhook events. Your server must have MCP Events enabled. Copying the request creates no subscription.")
+                Text("Approve score notifications and the callback origin separately on an event-enabled receiver. Copying this request creates no subscription.")
             }
-
+            Section("Assistant without OAuth") {
+                Text("In Manage Receiver, create a separate assistant key. Paste it only into the assistant’s secure bearer token field. Never send a key in chat.")
+            }
         }
         .navigationTitle("Connect")
         .navigationBarTitleDisplayMode(.inline)

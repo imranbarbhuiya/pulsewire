@@ -8,6 +8,7 @@ export interface Env {
   PUBLIC_URL?: string;
   INGEST_TOKEN?: string;
   MCP_TOKEN?: string;
+  MCP_APPROVAL_TOKEN?: string;
   CRON_SECRET?: string;
   GROK_WEBHOOK_URL?: string;
   GROK_WEBHOOK_TOKEN?: string;
@@ -34,7 +35,8 @@ export class PulsewireHub extends DurableObject<Env> {
   private async scheduleNextAlarm(eventsEnabled: boolean) {
     const nextMs = this.store.nextWakeupMs(eventsEnabled);
     if (nextMs !== null) {
-      await this.ctx.storage.setAlarm(nextMs);
+      const current = await this.ctx.storage.getAlarm();
+      if (!current || current <= Date.now() || current > nextMs) await this.ctx.storage.setAlarm(nextMs);
     }
   }
 
@@ -56,8 +58,11 @@ export class PulsewireHub extends DurableObject<Env> {
       );
     });
     const response = await app(request);
-    if (new URL(request.url).pathname === '/api/dispatch') {
-      await this.scheduleNextAlarm(eventsEnabled);
+    const path = new URL(request.url).pathname;
+    if (path === '/api/dispatch' || (request.method === 'POST' && response.status < 400 &&
+        ['/api/manage', '/oauth/authorize', '/oauth/token', '/api/mcp'].includes(path))) {
+      // Do not turn a committed, non-repeatable grant response into a failure if alarm setup fails.
+      this.ctx.waitUntil(this.scheduleNextAlarm(eventsEnabled).catch(() => undefined));
     }
     return response;
   }
