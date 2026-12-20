@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: ""
   deploymentTarget:
     iOS: "27.0"
-  xcodeVersion: "27.0"
+  xcodeVersion: "27.3"
 
 configs:
   Debug: debug

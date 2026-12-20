@@ -17,7 +17,10 @@ struct DuoLayout: Equatable {
     }
 
     var isExpandedSurface: Bool {
-        max(size.width, size.height) >= 760
+        // A portrait iPhone is tall, but it is still a single compact surface. Require
+        // both axes to have room before enabling the wide-surface layouts used by iPad
+        // and an unfolded Duo display.
+        min(size.width, size.height) >= 600
     }
 
     var isCompactHeight: Bool {
@@ -28,11 +31,20 @@ struct DuoLayout: Equatable {
     /// The size fallback keeps the compact-height layout useful on resizable windows where the
     /// simulator does not provide hinge metadata.
     var isTabletop: Bool {
-        guard hingeState == .partiallyOpen else { return false }
-        if let division = divisionFrames.first {
-            return division.width > division.height
+        if hingeState == .partiallyOpen {
+            if let division = divisionFrames.first {
+                return division.width > division.height
+            }
+            return size.width > size.height && isCompactHeight
         }
-        return size.width > size.height && isCompactHeight
+
+        // Metadata can be absent on older runtimes and in resizable preview windows. Keep
+        // this conservative so an ordinary iPhone in landscape is not mistaken for a tabletop.
+        return hingeState == .unavailable
+            && divisionFrames.isEmpty
+            && size.width >= 1000
+            && size.width > size.height
+            && isCompactHeight
     }
 
     var assistantColumnCount: Int {
