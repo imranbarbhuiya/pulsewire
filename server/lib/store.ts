@@ -246,6 +246,8 @@ export class Store {
 
   init() {
     for (const statement of SCHEMA_STATEMENTS) {
+      const object = statement.match(/CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i)?.[1];
+      if (object && this.sql.exec('SELECT 1 FROM sqlite_master WHERE name = ? LIMIT 1', object).length) continue;
       this.sql.exec(statement);
     }
     const columns = this.sql.exec('PRAGMA table_info(subscriptions)').map(row => row['name']);

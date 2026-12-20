@@ -19,30 +19,33 @@ export class AccessStore {
 
   init() {
     this.sql.transaction(() => {
-      this.sql.exec(`CREATE TABLE IF NOT EXISTS assistant_grants (
+      const ensure = (name: string, statement: string) => {
+        if (!this.sql.exec('SELECT 1 FROM sqlite_master WHERE name = ? LIMIT 1', name).length) this.sql.exec(statement);
+      };
+      ensure('assistant_grants', `CREATE TABLE assistant_grants (
         id TEXT PRIMARY KEY, client_id TEXT NOT NULL, kind TEXT NOT NULL, resource TEXT NOT NULL,
         redirect_host TEXT, permissions TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
         created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
         one_use INTEGER NOT NULL, last_used_at_ms INTEGER
       )`);
-      this.sql.exec('CREATE INDEX IF NOT EXISTS grants_client ON assistant_grants(client_id)');
-      this.sql.exec(`CREATE TABLE IF NOT EXISTS assistant_cursors (
+      ensure('grants_client', 'CREATE INDEX grants_client ON assistant_grants(client_id)');
+      ensure('assistant_cursors', `CREATE TABLE assistant_cursors (
         id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, version INTEGER NOT NULL,
         filter TEXT NOT NULL, position TEXT NOT NULL, issued_at_ms INTEGER NOT NULL
       )`);
-      this.sql.exec('CREATE INDEX IF NOT EXISTS cursors_owner ON assistant_cursors(grant_id, issued_at_ms)');
-      this.sql.exec(`CREATE TABLE IF NOT EXISTS spent_refresh (
+      ensure('cursors_owner', 'CREATE INDEX cursors_owner ON assistant_cursors(grant_id, issued_at_ms)');
+      ensure('spent_refresh', `CREATE TABLE spent_refresh (
         hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL, client_id TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
       )`);
-      this.sql.exec('CREATE INDEX IF NOT EXISTS spent_refresh_owner ON spent_refresh(grant_id)');
-      this.sql.exec(`CREATE TABLE IF NOT EXISTS approval_code (
+      ensure('spent_refresh_owner', 'CREATE INDEX spent_refresh_owner ON spent_refresh(grant_id)');
+      ensure('approval_code', `CREATE TABLE approval_code (
         slot INTEGER PRIMARY KEY CHECK (slot = 1), hash TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
       )`);
       for (const table of ['oauth_codes', 'oauth_tokens', 'subscriptions']) {
         if (!this.sql.exec('PRAGMA table_info(' + table + ')').some(c => c.name === 'grant_id')) {
           this.sql.exec('ALTER TABLE ' + table + ' ADD COLUMN grant_id TEXT');
         }
-        this.sql.exec('CREATE INDEX IF NOT EXISTS ' + table + '_grant ON ' + table + '(grant_id)');
+        ensure(table + '_grant', 'CREATE INDEX ' + table + '_grant ON ' + table + '(grant_id)');
       }
       // Older credentials and callbacks predate consent. Never infer a grant from their existence.
       this.sql.exec('DELETE FROM oauth_tokens WHERE grant_id IS NULL');
