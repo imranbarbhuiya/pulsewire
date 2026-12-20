@@ -10,8 +10,11 @@ struct AssistantView: View {
     @State private var selection: AssistantClient?
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.duoLayout) private var duoLayout
     private var columnCount: Int {
         if size.isAccessibilitySize { return 1 }
+        if duoLayout.hasActiveDivision { return 2 }
+        if duoLayout.isExpandedSurface { return duoLayout.assistantColumnCount }
         return size > .large ? 2 : 3
     }
 

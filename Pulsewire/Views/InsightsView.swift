@@ -5,6 +5,7 @@ struct InsightsView: View {
     let history: DailyHistory?
     let demo: Bool
     @State private var days = 7
+    @Environment(\.duoLayout) private var duoLayout
 
     var body: some View {
         List {
@@ -143,6 +144,7 @@ private struct SummaryRow: View {
     let history: DailyHistory
     let measure: Trend
     let days: Int
+    @Environment(\.duoLayout) private var duoLayout
 
     private var tint: Color {
         switch measure {
@@ -179,7 +181,8 @@ private struct SummaryRow: View {
                     }
                     .chartXAxis(.hidden).chartYAxis(.hidden)
                     .chartXScale(domain: chartDomain)
-                    .frame(width: 92, height: 44).accessibilityHidden(true)
+                        .frame(width: duoLayout.isExpandedSurface ? 140 : 92, height: 44)
+                        .accessibilityHidden(true)
                 }
             }.padding(.vertical, 5)
         }

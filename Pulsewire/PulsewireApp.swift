@@ -130,7 +130,9 @@ struct PulsewireApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            DuoAdaptiveLayout {
+                ContentView()
+            }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active:

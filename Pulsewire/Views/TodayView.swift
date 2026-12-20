@@ -12,6 +12,7 @@ struct WellnessTabs: View {
     @State private var sync = SyncManager.shared
     @State private var settings = AppSettings.shared
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.duoLayout) private var duoLayout
 
     var body: some View {
         TabView(selection: $tab) {
@@ -153,7 +154,9 @@ struct WellnessTabs: View {
         }
         Section {
             VStack(alignment: .leading, spacing: 18) {
-                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 18)) : AnyLayout(HStackLayout(spacing: 12))
+                let layout = size.isAccessibilitySize || duoLayout.isTabletop
+                    ? AnyLayout(VStackLayout(spacing: 18))
+                    : AnyLayout(HStackLayout(spacing: duoLayout.isExpandedSurface ? 20 : 12))
                 layout {
                     Button { tab = 1 } label: {
                         ScoreDial(title: "Sleep", symbol: "moon.fill", color: .indigo, value: sleep.map(Double.init))
@@ -197,6 +200,7 @@ struct ScoreDial: View {
     let color: Color
     let value: Double?
     var maximum: Double = 100
+    @Environment(\.duoLayout) private var duoLayout
 
     private var label: String {
         guard let value else { return "—" }
@@ -217,7 +221,9 @@ struct ScoreDial: View {
                 }
                 .lineLimit(1).minimumScaleFactor(0.65).padding(7)
             }
-            .aspectRatio(1, contentMode: .fit).frame(maxWidth: 142).padding(5)
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: duoLayout.isExpandedSurface ? 176 : 142)
+            .padding(5)
             Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
