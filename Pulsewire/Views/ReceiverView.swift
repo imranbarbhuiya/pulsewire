@@ -1,8 +1,10 @@
 import SwiftUI
+import Security
 
 struct ReceiverView: View {
     let setup: AssistantSetup
     @State private var token = ""
+    @State private var hasSavedToken = false
     @State private var status: ReceiverStatus?
     @State private var pending: ReceiverManagement.Action?
     @State private var editing: AccessEditor?
@@ -19,6 +21,13 @@ struct ReceiverView: View {
     @Environment(\.scenePhase) private var phase
     @State private var operation: Task<Void, Never>?
 
+    init(setup: AssistantSetup) {
+        self.setup = setup
+        let saved = try? KeychainHelper.shared.retrieve(key: Self.managementTokenKey(for: setup))
+        _token = State(initialValue: saved ?? "")
+        _hasSavedToken = State(initialValue: saved != nil)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -32,13 +41,16 @@ struct ReceiverView: View {
                         notice = nil
                         problem = nil
                     }
+                if hasSavedToken {
+                    Button("Forget saved token", role: .destructive) { forgetSavedToken() }
+                }
                 Button(status == nil ? "Load Connections" : "Refresh Connections") { perform() }
                     .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
                 if busy { ProgressView("Contacting receiver…") }
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
                 if let problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             } footer: {
-                Text("Verify the address before entering MANAGEMENT_TOKEN. It goes only to this receiver and is cleared when you leave. Never use a webhook or assistant token here.")
+                Text("Verify the address before entering MANAGEMENT_TOKEN. It is saved only in this iPhone’s Keychain, never synced or backed up. Use Forget saved token to remove it. Never use a webhook or assistant token here.")
             }
             if let status {
                 if let grants = status.grants {
@@ -112,6 +124,7 @@ struct ReceiverView: View {
         .navigationTitle("Manage Receiver")
         .navigationBarTitleDisplayMode(.inline)
         .privacySensitive()
+        .onAppear { restoreSavedToken() }
         .onDisappear { close() }
         .onChange(of: phase) { if phase == .background { close() } }
         .sheet(item: $editing, onDismiss: {
@@ -145,12 +158,37 @@ struct ReceiverView: View {
         operation?.cancel()
         operation = nil
         token = ""
+        hasSavedToken = false
         pending = nil
         editing = nil
         needsRefresh = false
         approvalExpiry = nil
         status = nil
         busy = false
+    }
+
+    static func managementTokenKey(for setup: AssistantSetup) -> String {
+        "receiverManagementToken." + setup.resource.absoluteString
+    }
+
+    private func restoreSavedToken() {
+        let saved = try? KeychainHelper.shared.retrieve(key: Self.managementTokenKey(for: setup))
+        token = saved ?? ""
+        hasSavedToken = saved != nil
+    }
+
+    private func forgetSavedToken() {
+        do {
+            try KeychainHelper.shared.delete(key: Self.managementTokenKey(for: setup))
+            token = ""
+            hasSavedToken = false
+            status = nil
+            approvalExpiry = nil
+            notice = nil
+            problem = nil
+        } catch {
+            problem = "Couldn’t forget the saved token. Unlock your iPhone and try again."
+        }
     }
 
     private func copyApproval() {
@@ -193,6 +231,18 @@ struct ReceiverView: View {
                 let latest = try await manager.load()
                 try Task.checkCancellation()
                 status = latest
+                if !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    do {
+                        try KeychainHelper.shared.store(
+                            key: Self.managementTokenKey(for: setup),
+                            value: token.trimmingCharacters(in: .whitespacesAndNewlines),
+                            accessibility: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                        )
+                        hasSavedToken = true
+                    } catch {
+                        problem = "Connections loaded, but the token could not be saved to Keychain."
+                    }
+                }
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }

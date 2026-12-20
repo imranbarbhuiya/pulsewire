@@ -6,12 +6,19 @@ final class KeychainHelper: Sendable {
     private let service = "Pulsewire"
 
     func store(key: String, value: String) throws {
+        try store(key: key, value: value, accessibility: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+    }
+
+    /// Stores a value with an explicit device-only accessibility policy.
+    /// Receiver management tokens use `WhenUnlocked` because they are only
+    /// needed while the owner is actively managing the receiver.
+    func store(key: String, value: String, accessibility: CFString) throws {
         let query = query(key)
         let attributes = [kSecValueData as String: Data(value.utf8)]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var item = query.merging(attributes) { _, new in new }
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            item[kSecAttrAccessible as String] = accessibility
             try check(SecItemAdd(item as CFDictionary, nil))
         } else {
             try check(status)

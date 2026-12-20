@@ -3,6 +3,15 @@ import Foundation
 @testable import Pulsewire
 
 struct KeychainHelperTests {
+    @Test func receiverManagementTokenIsScopedToNormalizedServerAddress() throws {
+        let first = try #require(AssistantSetup("https://example.com"))
+        let second = try #require(AssistantSetup("https://other.example/api/mcp"))
+
+        #expect(ReceiverView.managementTokenKey(for: first) == "receiverManagementToken.https://example.com/api/mcp")
+        #expect(ReceiverView.managementTokenKey(for: second) == "receiverManagementToken.https://other.example/api/mcp")
+        #expect(ReceiverView.managementTokenKey(for: first) != ReceiverView.managementTokenKey(for: second))
+    }
+
     @Test func storeOverwriteAndDelete() throws {
         let key = "test.\(UUID())"
         let keychain = KeychainHelper.shared
