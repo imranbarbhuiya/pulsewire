@@ -15,6 +15,16 @@ const error = (text: string) => ({ isError: true, content: [{ type: 'text' as co
 const denied = () => error('Outside the approved permissions.');
 const output = (result: Record<string, unknown>) =>
   ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }], structuredContent: result });
+const cursorError = (kind: 'history' | 'changes') => {
+  const message = `Invalid ${kind} cursor`;
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: message }],
+    structuredContent: {
+      error: { code: `INVALID_${kind.toUpperCase()}_CURSOR`, message, rebaseline: true }
+    }
+  };
+};
 const expired = () => new ProtocolError(-32001, 'Access expired or changed. Reconnect the assistant.');
 
 // Never spread a raw sample into limited results. New metadata fields must remain private by default.
@@ -87,13 +97,14 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
           return output({ samples: full ? page.samples : page.samples.map(reading),
             nextCursor: page.nextCursor ? store.access.wrapCursor(grant, filter, page.nextCursor) : null });
         } catch (err) {
-          if (err instanceof SyntaxError || err instanceof z.ZodError) return error('Invalid history cursor');
+          if (err instanceof SyntaxError || err instanceof z.ZodError) return cursorError('history');
           throw err;
         }
       });
       server.registerTool('get_health_changes', {
         description: 'Incremental changes to approved readings, including late readings and known deletions. Keep metrics unchanged and follow cursor while hasMore. Intermediate versions may coalesce.' +
-          (full ? ' Read estimates even on empty pages.' : ''),
+          (full ? ' Read estimates even on empty pages.' : '') +
+          ' Pass headOnly=true without a cursor to establish a current grant-scoped baseline without receiving historical rows.',
         inputSchema: changesQuery, annotations: readOnly
       }, async input => {
         check();
@@ -110,7 +121,7 @@ export function mcpHandler(store: Store, config: Config, send: typeof fetch) {
             hasMore: page.hasMore, ...(full ? { estimates: page.estimates } : {})
           });
         } catch (err) {
-          if (err instanceof SyntaxError || err instanceof z.ZodError) return error('Invalid changes cursor');
+          if (err instanceof SyntaxError || err instanceof z.ZodError) return cursorError('changes');
           throw err;
         }
       });

@@ -167,9 +167,11 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-function unionSleepHours(intervals: Array<{ start: number; end: number }>): { hours: number; onsetAt: string | null; wakeAt: string | null } {
+type SleepInterval = { start: number; end: number; stage: number };
+
+function unionDuration(intervals: Array<{ start: number; end: number }>): number {
   const valid = intervals.filter(item => item.end > item.start).sort((a, b) => a.start - b.start);
-  if (!valid.length) return { hours: 0, onsetAt: null, wakeAt: null };
+  if (!valid.length) return 0;
   let totalMs = 0;
   let currentStart = valid[0]!.start;
   let currentEnd = valid[0]!.end;
@@ -184,10 +186,44 @@ function unionSleepHours(intervals: Array<{ start: number; end: number }>): { ho
     }
   }
   totalMs += currentEnd - currentStart;
+  return totalMs;
+}
+
+function unionSleepHours(intervals: SleepInterval[]): {
+  hours: number;
+  onsetAt: string | null;
+  wakeAt: string | null;
+  coreMinutes: number;
+  deepMinutes: number;
+  remMinutes: number;
+  awakeMinutes: number;
+} {
+  const valid = intervals.filter(item => item.end > item.start).sort((a, b) => a.start - b.start);
+  if (!valid.length) {
+    return { hours: 0, onsetAt: null, wakeAt: null, coreMinutes: 0, deepMinutes: 0, remMinutes: 0, awakeMinutes: 0 };
+  }
+  // HealthKit can contain overlapping stage records. Partition the timeline so
+  // each instant is counted once, preferring the most specific stage.
+  const priority: Record<number, number> = { 4: 5, 5: 4, 3: 3, 2: 2, 1: 1 };
+  const boundaries = [...new Set(valid.flatMap(item => [item.start, item.end]))].sort((a, b) => a - b);
+  const assigned: SleepInterval[] = [];
+  for (let index = 0; index + 1 < boundaries.length; index += 1) {
+    const start = boundaries[index]!;
+    const end = boundaries[index + 1]!;
+    const covering = valid.filter(item => item.start <= start && item.end >= end);
+    const stage = covering.sort((a, b) => (priority[b.stage] ?? 0) - (priority[a.stage] ?? 0))[0]?.stage;
+    if (stage !== undefined && end > start) assigned.push({ start, end, stage });
+  }
+  const asleep = assigned.filter(item => item.stage !== 2);
+  const stageMinutes = (stage: number) => round1(unionDuration(assigned.filter(item => item.stage === stage)) / 60_000);
   return {
-    hours: Math.round((totalMs / 3_600_000) * 100) / 100,
-    onsetAt: new Date(valid[0]!.start).toISOString(),
-    wakeAt: new Date(valid.reduce((max, item) => Math.max(max, item.end), valid[0]!.end)).toISOString()
+    hours: Math.round((unionDuration(asleep) / 3_600_000) * 100) / 100,
+    onsetAt: asleep.length ? new Date(asleep[0]!.start).toISOString() : null,
+    wakeAt: asleep.length ? new Date(asleep.reduce((max, item) => Math.max(max, item.end), asleep[0]!.end)).toISOString() : null,
+    coreMinutes: stageMinutes(3),
+    deepMinutes: stageMinutes(4),
+    remMinutes: stageMinutes(5),
+    awakeMinutes: stageMinutes(2)
   };
 }
 
@@ -422,8 +458,37 @@ export class Store {
     return { samples, nextCursor };
   }
 
-  async changes(input: ChangesQuery, window?: Window) {
+  async changes(input: Omit<ChangesQuery, 'headOnly'> & { headOnly?: boolean }, window?: Window) {
     const position = z.object({ revision: z.string().regex(/^\d+$/), id: z.uuid(), type: metric });
+    if (input.headOnly) {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (window) {
+        clauses.push(`timestamp_ms >= ? AND ${sampleEnd} <= ?`);
+        params.push(window.start, window.end);
+      }
+      if (input.metrics.length) {
+        clauses.push(`type IN (${placeholders(input.metrics.length)})`);
+        params.push(...input.metrics);
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+      const row = this.sql.exec(
+        `SELECT revision, id, type FROM samples ${where} ORDER BY revision DESC, id DESC, type DESC LIMIT 1`,
+        ...params
+      )[0];
+      // If no permitted row exists, use the current event head with a valid
+      // sentinel tuple. Future uploads always receive a higher revision.
+      const revision = row ? String(row['revision']) : String(this.sql.exec('SELECT COALESCE(MAX(sequence), 0) AS revision FROM events')[0]?.['revision'] ?? 0);
+      const id = row ? String(row['id']) : '00000000-0000-0000-0000-000000000000';
+      const type = row ? String(row['type']) : 'Sleep Analysis';
+      const cursor = position.parse({ revision, id, type });
+      return {
+        samples: [], deletedSamples: [],
+        cursor: Buffer.from(JSON.stringify(cursor)).toString('base64url'),
+        hasMore: false,
+        estimates: window ? undefined : await this.estimates()
+      };
+    }
     const cursor = input.cursor
       ? position.parse(JSON.parse(Buffer.from(input.cursor, 'base64url').toString()))
       : undefined;
@@ -942,7 +1007,7 @@ export class Store {
     const notes = selection ? [] : await this.getNotes({ from: input.from, to: input.to, tags: [], limit: 200 });
 
     type DayAccumulator = {
-      sleepIntervals: Array<{ start: number; end: number }>;
+      sleepIntervals: SleepInterval[];
       hr: number[];
       restingHr: number[];
       hrvRmssd: number[];
@@ -982,22 +1047,23 @@ export class Store {
       if (value === null || value === undefined || !Number.isFinite(value)) continue;
       if (selection && item.type === 'Sleep Analysis') {
         // Split intervals at UTC midnight. Never attribute time outside the allowed days to the first day.
-        if (!item.endTimestamp || ![1, 3, 4, 5].includes(value)) continue;
+        if (!item.endTimestamp || ![1, 2, 3, 4, 5].includes(value)) continue;
         let left = Math.max(start, Date.parse(item.timestamp));
         const right = Math.min(end + 1, Date.parse(item.endTimestamp));
         while (left < right) {
           const next = Math.min(right, (Math.floor(left / dayMs) + 1) * dayMs);
-          ensureDay(toDay(new Date(left).toISOString())).sleepIntervals.push({ start: left, end: next });
+          ensureDay(toDay(new Date(left).toISOString())).sleepIntervals.push({ start: left, end: next, stage: value });
           left = next;
         }
         continue;
       }
-      const dayKey = toDay(item.type === 'Sleep Analysis' ? (item.endTimestamp ?? item.timestamp) : item.timestamp);
+      const dayKey = toDay(item.type === 'Sleep Analysis' || item.type === 'Resting Heart Rate'
+        ? (item.endTimestamp ?? item.timestamp) : item.timestamp);
       const day = ensureDay(dayKey);
       switch (item.type) {
         case 'Sleep Analysis':
-          if ([1, 3, 4, 5].includes(value) && item.endTimestamp) {
-            day.sleepIntervals.push({ start: Date.parse(item.timestamp), end: Date.parse(item.endTimestamp) });
+          if ([1, 2, 3, 4, 5].includes(value) && item.endTimestamp) {
+            day.sleepIntervals.push({ start: Date.parse(item.timestamp), end: Date.parse(item.endTimestamp), stage: value });
           }
           break;
         case 'Heart Rate': day.hr.push(value); break;
@@ -1036,7 +1102,11 @@ export class Store {
         const sleep = unionSleepHours(acc.sleepIntervals);
         return {
           date,
-          sleep: acc.sleepIntervals.length ? { hours: sleep.hours, onsetAt: sleep.onsetAt, wakeAt: sleep.wakeAt } : null,
+          sleep: acc.sleepIntervals.length ? {
+            hours: sleep.hours, onsetAt: sleep.onsetAt, wakeAt: sleep.wakeAt,
+            coreMinutes: sleep.coreMinutes, deepMinutes: sleep.deepMinutes,
+            remMinutes: sleep.remMinutes, awakeMinutes: sleep.awakeMinutes
+          } : null,
           heart: {
             medianBpm: selection && acc.hr.length < 3 ? null : median(acc.hr),
             ...(selection ? {} : {
@@ -1073,7 +1143,13 @@ export class Store {
         timezone: 'UTC',
         days: days.map(day => Object.fromEntries([
           ['date', day.date],
-          ...selection.summaries.map(key => [key, key === 'sleep' && day.sleep ? { hours: day.sleep.hours } : day[key]])
+          ...selection.summaries.map(key => [key, key === 'sleep' && day.sleep ? {
+            hours: day.sleep.hours,
+            coreMinutes: day.sleep.coreMinutes,
+            deepMinutes: day.sleep.deepMinutes,
+            remMinutes: day.sleep.remMinutes,
+            awakeMinutes: day.sleep.awakeMinutes
+          } : day[key]])
         ]))
       };
     }

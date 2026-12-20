@@ -176,6 +176,40 @@ test('incremental reads include late measurements and deletions after event clea
   assert.deepEqual(quiet.samples, []);
 });
 
+test('head-only changes establish an opaque baseline without returning history', async () => {
+  await ingest(body('Steps'));
+  const head = await callTool(directKey(), 'get_health_changes', { metrics: ['Steps'], headOnly: true });
+  assert.deepEqual(head.samples, []);
+  assert.deepEqual(head.deletedSamples, []);
+  assert.equal(head.hasMore, false);
+  assert.match(head.cursor, /^[\w-]{43}$/);
+
+  await ingest(body('Heart Rate'));
+  const quiet = await callTool(directKey(), 'get_health_changes', { metrics: ['Steps'], cursor: head.cursor });
+  assert.deepEqual(quiet.samples, []);
+  assert.equal(quiet.hasMore, false);
+  assert.equal(quiet.cursor, head.cursor);
+
+  await ingest(body('Steps'));
+  const next = await callTool(directKey(), 'get_health_changes', { metrics: ['Steps'], cursor: head.cursor });
+  assert.equal(next.samples.length, 1);
+  assert.equal(next.samples[0].type, 'Steps');
+});
+
+test('invalid history and changes cursors include stable rebaseline codes', async () => {
+  for (const [name, args, code] of [
+    ['get_health_history', { from: date, to: date, cursor: 'bad' }, 'INVALID_HISTORY_CURSOR'],
+    ['get_health_changes', { cursor: 'bad' }, 'INVALID_CHANGES_CURSOR']
+  ] as const) {
+    const data = await rpcBody(await app()(rpc('tools/call', { name, arguments: args })));
+    assert.equal(data.result.isError, true);
+    assert.equal(data.result.content[0].text, name === 'get_health_history' ? 'Invalid history cursor' : 'Invalid changes cursor');
+    assert.deepEqual(data.result.structuredContent, { error: {
+      code, message: data.result.content[0].text, rebaseline: true
+    } });
+  }
+});
+
 test('empty upload updates sync freshness but produces no change notification', async () => {
   assert.equal((await store.status()).stale, true);
   const input = body();
@@ -567,6 +601,12 @@ test('get_daily_summary deduplicates overlapping sources, unions sleep stages an
   assert.equal(jan11.activity.steps, 6500);
   assert.equal(jan11.activity.daylightMinutes, 40);
   assert.equal(jan11.sleep.hours, 8);
+  assert.equal(jan11.sleep.coreMinutes, 240);
+  assert.equal(jan11.sleep.remMinutes, 240);
+  assert.equal(jan11.sleep.deepMinutes, 0);
+  assert.equal(jan11.sleep.awakeMinutes, 0);
+  assert.equal(jan11.sleep.coreMinutes + jan11.sleep.remMinutes + jan11.sleep.deepMinutes,
+    jan11.sleep.hours * 60);
   assert.equal(jan11.heart.hrr1MinBpm, 34);
   assert.equal(jan11.notes.length, 1);
   assert.equal(jan11.notes[0].note, 'Two drinks at dinner');
@@ -576,6 +616,25 @@ test('get_daily_summary deduplicates overlapping sources, unions sleep stages an
     arguments: { tags: ['alcohol'] }
   })));
   assert.equal(notesRes.result.structuredContent.notes.length, 1);
+});
+
+test('daily summary attributes a duration-bearing resting heart sample to its end day', async () => {
+  const input = payload.parse({
+    version: 1, deviceTimezone: 'Asia/Calcutta', syncTimestamp: '2026-12-20T12:00:00Z',
+    samples: [
+      { id: randomUUID(), type: 'Resting Heart Rate', timestamp: '2026-12-18T12:00:00Z', endTimestamp: '2026-12-18T12:01:00Z', value: 73, unit: 'count/min' },
+      { id: randomUUID(), type: 'Resting Heart Rate', timestamp: '2026-12-18T18:28:00Z', endTimestamp: '2026-12-19T18:29:00Z', value: 68, unit: 'count/min' }
+    ],
+    deletedSamples: []
+  });
+  await ingest(input, randomUUID(), false);
+  const summary = await callTool(directKey(), 'get_daily_summary', {
+    from: '2026-12-14T00:00:00+05:30', to: '2026-12-20T00:00:00+05:30', timezone: 'Asia/Calcutta'
+  });
+  const dec18 = summary.days.find((day: { date: string }) => day.date === '2026-12-18');
+  const dec19 = summary.days.find((day: { date: string }) => day.date === '2026-12-19');
+  assert.equal(dec18.heart.restingBpm, 73);
+  assert.equal(dec19.heart.restingBpm, 68);
 });
 
 test('get_wellness_trends aggregates daily estimate snapshots and averages', async () => {
@@ -1248,7 +1307,7 @@ async function callTool(token: string, name: string, args: Record<string, unknow
 async function forbidden(token: string, name: string, args: Record<string, unknown> = {}) {
   const response = await app()(rpc('tools/call', { name, arguments: args }, true, token));
   const text = await response.text();
-  assert.doesNotMatch(text, /hidden-context|sensitive-source|structuredContent|private-note/);
+  assert.doesNotMatch(text, /hidden-context|sensitive-source|private-note/);
   assert.match(text, /"error"|"isError":true/);
 }
 
@@ -1450,7 +1509,8 @@ test('summaries and trends return only approved UTC day fields and never raw pro
   await store.logNote({ tags: [], note: 'private-note', timestamp: new Date(start).toISOString() });
   const day = new Date(start).toISOString().slice(0, 10);
   const summary = await callTool(key, 'get_daily_summary', { from: iso(-40 * dayMs), to: iso() });
-  assert.deepEqual(summary, { timezone: 'UTC', days: [{ date: day, sleep: { hours: 7 } }] });
+  assert.deepEqual(summary, { timezone: 'UTC', days: [{ date: day,
+    sleep: { hours: 7, coreMinutes: 420, deepMinutes: 0, remMinutes: 0, awakeMinutes: 0 } }] });
   const slice = { from: new Date(start + 1).toISOString(), to: new Date(start + 2).toISOString() };
   assert.deepEqual(await callTool(key, 'get_daily_summary', slice), summary);
   await forbidden(key, 'get_daily_summary', { ...slice, timezone: 'Asia/Kolkata' });
@@ -1615,7 +1675,10 @@ test('limited UTC sleep is split at midnight and a single heart sample cannot pr
   const sleep = { ...body('Sleep Analysis').samples[0], timestamp: hour(-1), endTimestamp: hour(7), value: 3 };
   await ingest(payload.parse({ ...body(), samples: [sleep, { ...body('Heart Rate').samples[0], timestamp: hour(3) }] }));
   const { days } = await callTool(key, 'get_daily_summary', { from: hour(-1), to: hour(7) });
-  assert.deepEqual(days.map((d: { sleep: object }) => d.sleep), [{ hours: 1 }, { hours: 7 }]);
+  assert.deepEqual(days.map((d: { sleep: object }) => d.sleep), [
+    { hours: 1, coreMinutes: 60, deepMinutes: 0, remMinutes: 0, awakeMinutes: 0 },
+    { hours: 7, coreMinutes: 420, deepMinutes: 0, remMinutes: 0, awakeMinutes: 0 }
+  ]);
   assert.equal(days[1].heart.medianBpm, null);
   assert.equal(Object.hasOwn(days[1].heart, 'minBpm'), false);
   assert.equal(Object.hasOwn(days[1].heart, 'maxBpm'), false);

@@ -96,8 +96,11 @@ export const historyQuery = filters.extend({
 }).refine(value => Date.parse(value.to) >= Date.parse(value.from), 'Invalid date range');
 export type HistoryQuery = z.infer<typeof historyQuery>;
 export const changesQuery = filters.extend({
-  cursor: z.string().max(512).optional(), limit: z.number().int().min(1).max(500).default(100)
-});
+  cursor: z.string().max(512).optional(), limit: z.number().int().min(1).max(500).default(100),
+  // Establish a baseline at the current head without returning historical rows.
+  // This is intentionally opt-in so an omitted cursor keeps its existing backfill behavior.
+  headOnly: z.boolean().default(false)
+}).refine(value => !(value.headOnly && value.cursor), 'headOnly cannot be combined with cursor');
 export type ChangesQuery = z.infer<typeof changesQuery>;
 export const dailySummaryQuery = z.object({
   from: timestamp,

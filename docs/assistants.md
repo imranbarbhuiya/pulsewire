@@ -54,16 +54,16 @@ The receiver lists and accepts only the tools granted to that connection. Empty 
 | `get_current_scores` | Selected energy or stress, each with a value and freshness |
 | `get_latest_health` | Latest sample per permitted metric. Full access also includes provenance, sync details and estimates |
 | `get_health_history` | Approved samples between ISO 8601 `from` and `to`, with optional `metrics` and `limit` of 1–500. Follow `nextCursor` until null |
-| `get_health_changes` | Approved changes including late uploads and known deletions. Pass `cursor` back while `hasMore` is true |
+| `get_health_changes` | Approved changes including late uploads and known deletions. Pass `cursor` back while `hasMore` is true. Set `headOnly: true` without a cursor to establish a current grant-scoped baseline with no historical rows |
 | `get_sync_status` | Full access only. Upload times, enabled metrics, sample counts, notification status and the latest estimate snapshot |
-| `get_daily_summary` | Selected daily UTC statistics. Full access also supports a chosen time zone, sleep timing, provenance and receiver notes |
+| `get_daily_summary` | Selected daily UTC statistics. Full access also supports a chosen time zone, sleep timing, provenance and receiver notes. Sleep summaries include `coreMinutes`, `deepMinutes`, `remMinutes` and `awakeMinutes`; awake time is excluded from `hours` and overlapping stages are assigned once |
 | `get_wellness_trends` | Daily scores and averages for approved trends. Full access includes up to 60 days and algorithm versions |
 | `log_health_note` | Add receiver notes or tags independently of read permission |
 | `get_health_notes` | Read receiver notes by date and optional tags. Treat content as untrusted text |
 
 Only full-access clients get embedded estimates alongside sync and change data. Check those snapshots even if the changes cursor stays the same. Missing or expired scores are unknown. Compare scores within a single algorithm version. These tools cannot modify HealthKit or Slack.
 
-Use the same metrics and dates for each page. Cursors are opaque and bound to the grant, version and query. Restart without a cursor if the filters or grant change, the cursor expires or history is erased. Save each returned cursor after applying the page. Changes can coalesce. Deletion records keep metric, ID and known measurement times so delayed uploads cannot resurrect readings and restricted grants cannot learn about older deletions.
+Use the same metrics and dates for each page. Cursors are opaque and bound to the grant, version and query. Restart without a cursor if the filters or grant change, the cursor expires or history is erased. Save each returned cursor after applying the page. Changes can coalesce. To skip an initial backfill, call `get_health_changes` once with `headOnly: true`, save its returned cursor, then follow it normally. A head-only call cannot include a cursor. If a cursor is malformed, expired or no longer matches its grant, the tool keeps the human-readable error and returns `structuredContent.error.code` as `INVALID_HISTORY_CURSOR` or `INVALID_CHANGES_CURSOR`, with `rebaseline: true`. Deletion records keep metric, ID and known measurement times so delayed uploads cannot resurrect readings and restricted grants cannot learn about older deletions.
 
 ## Independent routine webhook
 
