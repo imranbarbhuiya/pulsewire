@@ -266,5 +266,13 @@ export class AccessStore {
        NOT EXISTS (SELECT 1 FROM oauth_codes WHERE grant_id = assistant_grants.id))`, now);
     for (const row of old) this.remove(String(row.id));
     this.sql.exec("DELETE FROM oauth_clients WHERE redirect_uris = '[]' AND NOT EXISTS (SELECT 1 FROM assistant_grants WHERE client_id = oauth_clients.client_id)");
+    // Dynamic clients that never completed an approval are disposable. Keeping
+    // them forever lets unauthenticated registration grow the Durable Object.
+    this.sql.exec(`DELETE FROM oauth_clients
+      WHERE created_at_ms <= ?
+        AND NOT EXISTS (SELECT 1 FROM assistant_grants WHERE client_id = oauth_clients.client_id)
+        AND NOT EXISTS (SELECT 1 FROM oauth_codes WHERE client_id = oauth_clients.client_id)
+        AND NOT EXISTS (SELECT 1 FROM oauth_tokens WHERE client_id = oauth_clients.client_id)`,
+      now - dayMs);
   }
 }

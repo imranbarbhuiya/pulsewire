@@ -70,7 +70,11 @@ private struct SleepStages: View {
     let night: SleepNight
     private let names = ["In bed", "Asleep", "Awake", "Core", "Deep", "REM"]
     private let colors: [Color] = [.gray, .cyan, .orange, .blue, .indigo, .teal]
-    private var codes: [Int] { [2, 5, 3, 4, 1, 0].filter { code in night.stages.contains { $0.code == code } } }
+    private var safeStages: [SleepStageSpan] {
+        night.stages.filter { names.indices.contains($0.code) && $0.end > $0.start }
+    }
+    private var codes: [Int] { [2, 5, 3, 4, 1, 0].filter { code in safeStages.contains { $0.code == code } } }
+    private var chartCodes: [Int] { codes.isEmpty ? [1] : codes }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -94,15 +98,15 @@ private struct SleepStages: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
                 Chart {
-                    ForEach(night.stages.indices, id: \.self) { i in
-                        let span = night.stages[i]
+                    ForEach(safeStages.indices, id: \.self) { i in
+                        let span = safeStages[i]
                         RectangleMark(xStart: .value("Start", span.start), xEnd: .value("End", span.end),
                                       y: .value("Stage", names[span.code]), height: .ratio(0.8))
                             .foregroundStyle(colors[span.code].gradient).cornerRadius(3)
                     }
                 }
                 .chartXScale(domain: night.start...night.end)
-                .chartYScale(domain: codes.map { names[$0] })
+                .chartYScale(domain: chartCodes.map { names[$0] })
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
             }
@@ -113,7 +117,7 @@ private struct SleepStages: View {
                 Text(night.end, style: .time)
             }.font(.caption).foregroundStyle(.secondary)
             ForEach(codes, id: \.self) { code in
-                let seconds = night.stages.filter { $0.code == code }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+                let seconds = safeStages.filter { $0.code == code }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
                 LabeledContent {
                     Text(duration(Int((seconds / 60).rounded())))
                 } label: {

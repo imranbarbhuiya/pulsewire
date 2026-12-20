@@ -817,11 +817,11 @@ test('mixed uploads deliver only matching metrics and counts, with a separate si
     assert.equal(item.headers.get('webhook-signature'), signingHeaders(event.eventId, item.body, delivery.secret, timestamp)['webhook-signature']);
     if (item.headers.get('x-mcp-subscription-id') === wellness.result.id) {
       assert.equal(event.name, 'wellness.updated');
-      assert.deepEqual(event.data, { batchId, estimatesUpdated: true, metrics: [], sampleCount: 0, deletionCount: 0 });
+      assert.deepEqual(event.data, { batchId: event.eventId.replace(/^wellness_/, ''), estimatesUpdated: true, metrics: [], sampleCount: 0, deletionCount: 0 });
     } else {
       assert.equal(item.headers.get('x-mcp-subscription-id'), health.result.id);
       assert.equal(event.name, 'health.updated');
-      assert.deepEqual(event.data, { batchId, metrics: ['Steps'], sampleCount: 1, deletionCount: 1 });
+      assert.deepEqual(event.data, { batchId: event.eventId, metrics: ['Steps'], sampleCount: 1, deletionCount: 1 });
     }
   }
   const removed = await rpcBody(await handle(rpc('events/unsubscribe', { ...wellnessInput, delivery: { url: delivery.url } })));
@@ -830,6 +830,28 @@ test('mixed uploads deliver only matching metrics and counts, with a separate si
   assert.equal(repeated.result.resultType, 'complete');
   await ingest(mixed, randomUUID(), false);
   assert.deepEqual((await store.claim()).map(row => row.target), [health.result.id]);
+});
+
+test('full event callbacks receive subscriber-specific batch IDs', async () => {
+  const handle = app(challengeOk);
+  const first = await rpcBody(await handle(rpc('events/subscribe', subscribeInput('https://callback.example.invalid/one'))));
+  const second = await rpcBody(await handle(rpc('events/subscribe', subscribeInput('https://callback.example.invalid/two'))));
+  assert.notEqual(first.result.id, second.result.id);
+  await ingest(body(), randomUUID(), false);
+  const items = await store.claim();
+  assert.equal(items.length, 2);
+  assert.notEqual(items[0]?.event.data.batchId, items[1]?.event.data.batchId);
+  assert.equal(items[0]?.event.data.batchId, items[0]?.event.eventId);
+  assert.equal(items[1]?.event.data.batchId, items[1]?.event.eventId);
+});
+
+test('cleanup removes abandoned OAuth registrations after a day', async () => {
+  const stale = store.registerOAuthClient('Abandoned', [assistantRedirect]);
+  const active = store.registerOAuthClient('Active', [assistantRedirect]);
+  driver.exec('UPDATE oauth_clients SET created_at_ms = ? WHERE client_id = ?', Date.now() - 2 * dayMs, stale.clientId);
+  await store.cleanup();
+  assert.equal(store.getOAuthClient(stale.clientId), null);
+  assert.equal(store.getOAuthClient(active.clientId)?.clientId, active.clientId);
 });
 
 test('rejected callbacks and unknown filters never create broad subscriptions', async () => {

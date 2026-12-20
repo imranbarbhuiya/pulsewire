@@ -17,7 +17,7 @@ struct PrivacyPolicyView: View {
                         }
                     }
                 }
-                Link("View policy on GitHub", destination: URL(string: "https://github.com/imranbarbhuiya/pulsewire/blob/main/PRIVACY.md")!)
+                Link("View current policy online", destination: URL(string: "https://getpulsewire.com/privacy/")!)
             }
             .textSelection(.enabled).padding()
         }

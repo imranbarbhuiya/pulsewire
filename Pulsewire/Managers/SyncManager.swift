@@ -153,7 +153,13 @@ final class SyncManager {
                 UIApplication.shared.endBackgroundTask(backgroundTaskID)
             }
         }
-        try await task.value
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            // A BGTask expiration cancels this waiter. Propagate cancellation to
+            // the unstructured sync task so HealthKit and network work stop too.
+            task.cancel()
+        }
     }
 
     private func performSync(trigger: SyncTrigger) async throws {

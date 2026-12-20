@@ -630,8 +630,12 @@ export class Store {
           this.sql.exec('DELETE FROM deliveries WHERE event_id = ? AND target = ?', candidate.event_id, candidate.target);
           continue;
         }
-        if (visible && !visible.full) {
+        if (visible) {
+          // Every subscriber gets a stable, subscriber-specific event ID. This keeps
+          // two callbacks from correlating the ingest batch that produced an event.
           data.batchId = localBatchId(candidate.target, data.batchId);
+        }
+        if (visible && !visible.full) {
           data.metrics = [...visible.metrics];
           data.sampleCount = visible.sampleCount;
           data.deletionCount = visible.deletionCount;
