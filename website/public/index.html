@@ -17,8 +17,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="preload" href="/assets/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/site.css?v=privacy-5">
-  <script type="module" src="/site.js?v=privacy-5"></script>
+  <link rel="stylesheet" href="/site.css?v=privacy-24">
+  <script type="module" src="/site.js?v=privacy-24"></script>
 </head>
 <body id="overview">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -153,40 +153,37 @@
     </section>
 
     <section class="privacy" id="privacy" aria-labelledby="privacy-title">
-      <div class="wrap">
+      <div class="wrap privacy-layout">
         <div class="privacy-copy">
-          <div class="eyebrow"><svg><use href="#lock"/></svg>Privacy</div>
-          <h2 id="privacy-title">Sharing is a choice<span>.</span></h2>
-          <p>Pulsewire works without an account. Your report is calculated on your iPhone, and nothing leaves until you choose a destination.</p>
+          <div class="eyebrow"><svg><use href="#lock"/></svg>Privacy, in motion</div>
+          <h2 id="privacy-title">Nothing leaves <span>by accident.</span></h2>
+          <p>Pulsewire works out your scores on your iPhone. Pick a destination to see exactly which threads cross, and which never move.</p>
           <a href="/privacy/" class="text-link">Read the privacy policy <svg><use href="#arrow"/></svg></a>
-          <div class="privacy-proof"><span></span><strong>Calculated on this iPhone</strong><small>No account required</small></div>
+          <div class="privacy-proof"><span></span><strong>Local by default</strong><small>Your journal never joins the route.</small></div>
+          <div class="destination-picker">
+            <div class="picker-head"><span>Choose a destination</span><small>Tap to see what crosses</small></div>
+            <div class="choices" role="group" aria-label="Choose a privacy destination">
+              <button aria-pressed="true" data-destination="phone"><span class="destination-mark"><svg><use href="#iphone-pro"/></svg></span><span><strong>iPhone</strong><small>stays here</small></span></button>
+              <button aria-pressed="false" data-destination="watch"><span class="destination-mark"><svg><use href="#watch"/></svg></span><span><strong>Widget &amp; Watch</strong><small>today's summary</small></span></button>
+              <button aria-pressed="false" data-destination="chat"><span class="destination-mark slack-mark"><svg><use href="#slack"/></svg></span><span><strong>Slack</strong><small>stress + energy</small></span></button>
+              <button aria-pressed="false" data-destination="link"><span class="destination-mark"><svg><use href="#webhook"/></svg></span><span><strong>Webhook</strong><small>you approve it</small></span></button>
+              <button aria-pressed="false" data-destination="spark"><span class="destination-mark assistant-mark"><svg><use href="#assistant-orbit"/></svg></span><span><strong>AI assistant</strong><small>scoped access</small></span></button>
+            </div>
+          </div>
         </div>
-        <div class="destinations">
-          <div class="destinations-heading"><div><span class="section-kicker">Privacy map</span><h3>What leaves your iPhone?</h3></div><button class="privacy-lock" id="privacy-lock" type="button" aria-label="Privacy status" aria-pressed="false" title="Privacy status"><svg><use href="#lock"/></svg>Private by default</button></div>
-          <p class="destinations-lede">Choose a destination to see the boundary, the payload and the moment sharing begins.</p>
-          <div class="choices" role="group" aria-label="View what each destination can receive">
-            <button aria-pressed="true" data-destination="phone"><span class="destination-mark"><svg><use href="#iphone-pro"/></svg></span><span><strong>iPhone</strong><small>Stays here</small></span></button>
-            <button aria-pressed="false" data-destination="watch"><span class="destination-mark"><svg><use href="#watch"/></svg></span><span><strong>Widget &amp; Watch</strong><small>Today’s summary</small></span></button>
-            <button aria-pressed="false" data-destination="chat"><span class="destination-mark slack-mark"><svg><use href="#slack"/></svg></span><span><strong>Slack</strong><small>Stress + energy</small></span></button>
-            <button aria-pressed="false" data-destination="link"><span class="destination-mark"><svg><use href="#webhook"/></svg></span><span><strong>Webhook</strong><small>Consent required</small></span></button>
-            <button aria-pressed="false" data-destination="spark"><span class="destination-mark assistant-mark"><svg><use href="#assistant-orbit"/></svg></span><span><strong>AI assistant</strong><small>Granular scopes</small></span></button>
+        <div class="privacy-scene" id="privacy-scene" data-kind="phone" role="group" aria-label="On your iPhone by default">
+          <div class="scene-head"><strong class="scene-status"><i></i><b id="visual-status">Stays on this iPhone</b></strong><button class="privacy-lock" id="privacy-lock" type="button" aria-label="Privacy status" aria-pressed="false" title="Privacy status"><svg><use href="#lock"/></svg><span>Private by default</span></button></div>
+          <div class="scene-view" id="scene-view">
+            <canvas id="scene-canvas" aria-hidden="true"></canvas>
+            <div class="scene-label" id="scene-phone-label" aria-hidden="true"><strong>iPhone</strong><small>scores are worked out here</small></div>
+            <div class="scene-label" id="scene-destination-label" aria-hidden="true"><strong id="node-destination-title"></strong><small id="node-destination-note"></small></div>
+            <div id="scene-tags" aria-hidden="true"></div>
           </div>
-          <div class="destination-visual" data-kind="phone" aria-hidden="true">
-            <div class="visual-head"><span id="visual-kicker">Private by default</span><span id="visual-status">On this iPhone</span></div>
-            <div class="instrument">
-              <div class="origin-column"><div class="origin"><img src="/mark.svg" width="36" height="30" alt=""></div><span>Pulsewire</span><small>on device</small></div>
-              <div class="packet-field"><i class="packet packet-one"></i><i class="packet packet-two"></i><i class="packet packet-three"></i></div>
-              <div class="receiver-column"><div class="receiver" data-kind="phone"><div class="receiver-icon"><svg><use href="#iphone-pro"/></svg></div></div><span id="receiver-label">iPhone</span><small id="receiver-note">local only</small></div>
-            </div>
-            <div class="visual-details">
-              <div class="visual-detail"><span>Boundary</span><strong id="visual-scope">No upload</strong></div>
-              <div class="visual-detail payload"><span>Payload</span><div class="visual-chips" id="visual-chips"><span>Sleep</span><span>Recovery</span><span>Journal</span></div></div>
-            </div>
+          <div class="scene-payload">
+            <span id="payload-caption">All six stay on your iPhone</span>
+            <div class="strand-chips" id="visual-chips" role="group" aria-label="What crosses to the destination"><button type="button" data-strand="sleep" aria-pressed="false" disabled><i></i>Sleep</button><button type="button" data-strand="recovery" aria-pressed="false" disabled><i></i>Recovery</button><button type="button" data-strand="strain" aria-pressed="false" disabled><i></i>Strain</button><button type="button" data-strand="stress" aria-pressed="false" disabled><i></i>Stress</button><button type="button" data-strand="energy" aria-pressed="false" disabled><i></i>Energy</button><button type="button" data-strand="journal" aria-pressed="false" aria-label="Journal, always stays on your iPhone"><i></i>Journal<svg><use href="#lock"/></svg></button></div>
           </div>
-          <div aria-live="polite" id="explanation">
-            <h4>On your iPhone by default</h4>
-            <p>Pulsewire reads the Apple Health categories you choose. Your daily report stays on your iPhone by default. Your journal stays there even when you turn on sharing.</p>
-          </div>
+          <div class="scene-note" aria-live="polite" id="explanation"><strong id="explanation-title">On your iPhone by default</strong><p id="explanation-copy">Pulsewire reads the Apple Health categories you choose. Your daily report stays on your iPhone by default, and your journal never joins a sharing route.</p></div>
         </div>
       </div>
     </section>

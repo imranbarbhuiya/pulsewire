@@ -1,4 +1,5 @@
 import { amplitude, end, jump, sample, stops } from './day.js';
+import { createPrivacyScene, strands } from './privacy-scene.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -157,17 +158,21 @@ setSample(scrub.valueAsNumber);
 let brandClicks = 0;
 let brandClickTimer;
 let eggTimer;
+function clearEgg() {
+  clearTimeout(eggTimer);
+  document.body.removeAttribute('data-egg');
+  eggToast.setAttribute('aria-hidden', 'true');
+  privacyLock.setAttribute('aria-pressed', 'false');
+  scene.seal(false);
+}
 function showEgg(kind, message) {
   document.body.dataset.egg = kind;
   eggToast.textContent = message;
   eggToast.setAttribute('aria-hidden', 'false');
-  privacyLock?.setAttribute('aria-pressed', String(kind === 'vault'));
+  privacyLock.setAttribute('aria-pressed', String(kind === 'vault'));
+  scene.seal(kind === 'vault');
   clearTimeout(eggTimer);
-  eggTimer = setTimeout(() => {
-    document.body.removeAttribute('data-egg');
-    eggToast.setAttribute('aria-hidden', 'true');
-    privacyLock?.setAttribute('aria-pressed', 'false');
-  }, 3200);
+  eggTimer = setTimeout(clearEgg, 3200);
 }
 for (const brand of $$('.brand')) {
   brand.addEventListener('click', event => {
@@ -182,15 +187,9 @@ for (const brand of $$('.brand')) {
     showEgg('signal', 'Local-first, by design.');
   });
 }
-privacyLock?.addEventListener('click', () => {
-  if (document.body.dataset.egg === 'vault') {
-    document.body.removeAttribute('data-egg');
-    eggToast.setAttribute('aria-hidden', 'true');
-    privacyLock.setAttribute('aria-pressed', 'false');
-    clearTimeout(eggTimer);
-    return;
-  }
-  showEgg('vault', 'Local vault sealed. Nothing left this iPhone.');
+privacyLock.addEventListener('click', () => {
+  if (document.body.dataset.egg === 'vault') clearEgg();
+  else showEgg('vault', 'Local vault sealed. Nothing left this iPhone.');
 });
 
 // The accordion and phone stay in sync even when someone switches quickly over a slow connection.
@@ -226,58 +225,81 @@ for (const tab of phoneTabs) {
   tab.addEventListener('click', () => selectChapter(tab));
 }
 
+// Each destination lists the threads that cross to it. Where the owner picks them, the chips toggle.
 const destinations = {
-  phone: { heading: $('#explanation h4').textContent, explanation: $('#explanation p').textContent, icon: 'iphone-pro', label: 'iPhone', note: 'local only', kicker: 'Private by default', status: 'On this iPhone', scope: 'No upload', chips: ['Sleep', 'Recovery', 'Journal'] },
-  watch: { heading: 'A small daily summary', explanation: 'If you enable Widget & Watch, today’s sleep, recovery, strain and refresh time go to the widget and your paired Watch. These scores can be visible on the Lock Screen.', icon: 'watch', label: 'Widget & Watch', note: 'today only', kicker: 'A small daily summary', status: 'You enable it', scope: 'Today only', chips: ['Sleep', 'Recovery', 'Strain'] },
-  chat: { heading: 'Only stress and energy', explanation: 'These estimates are the only health information Pulsewire shares with Slack. Your status includes an emoji and expires automatically. Anyone who can see your status can see the scores.', icon: 'slack', label: 'Slack', note: 'two estimates', kicker: 'Two estimates only', status: 'Expires automatically', scope: 'Stress + energy', chips: ['Stress', 'Energy', 'No readings'] },
-  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score summaries before uploads begin. The first sync can include up to 90 days of history. Adding a metric pauses sharing for review. Disconnecting leaves previous uploads on the server.', icon: 'webhook', label: 'Custom webhook', note: 'consent required', kicker: 'Review before upload', status: 'HTTPS address', scope: 'Selected metrics', chips: ['Selected metrics', '90-day history', 'Consent'] },
-  spark: { heading: 'Choose what an assistant can see', explanation: 'Pulsewire starts with selected data off. Approve current stress or energy, trends, summaries, readings, notes or event notifications separately. One-time score reads, seven-day, 30-day and until-revoked access are available. Full access remains an explicit choice. Your iPhone journal stays private.', icon: 'assistant-orbit', label: 'AI assistant', note: 'approved scopes', kicker: 'Granular by design', status: 'You choose the scope', scope: 'Approved scopes', chips: ['Stress or energy', 'Trends', 'Events'] }
+  phone: { heading: 'On your iPhone by default', explanation: 'Pulsewire reads the Apple Health categories you choose. Your daily report stays on your iPhone by default, and your journal never joins a sharing route.', title: 'iPhone', note: '', status: 'Stays on this iPhone', caption: 'All six stay on your iPhone', crossing: [] },
+  watch: { heading: 'A small daily summary', explanation: 'Enable Widget & Watch when you want today’s sleep, recovery, strain and refresh time on the widget or paired Watch. The route stays limited to that summary.', title: 'Widget & Watch', note: 'today’s summary', status: 'Today’s summary only', caption: 'Three cross, for today only', crossing: ['sleep', 'recovery', 'strain'] },
+  chat: { heading: 'Only stress and energy', explanation: 'Slack receives the two estimates you choose. Raw readings and journal entries stay out of the route, and the status expires automatically.', title: 'Slack', note: 'stress and energy, nothing else', status: 'Two estimates only', caption: 'Two cross, then expire', crossing: ['stress', 'energy'] },
+  link: { heading: 'A destination you approve', explanation: 'Review the exact HTTPS address, metrics and score window before uploads begin. Changing a metric pauses this route for review.', title: 'Your webhook', note: 'the metrics you approve', status: 'You approve every metric', caption: 'You pick what crosses. Tap a thread.', crossing: ['sleep', 'recovery'], choose: true },
+  spark: { heading: 'Choose what an assistant can see', explanation: 'Approve current scores, trends, summaries, readings or event notifications separately. Full access remains an explicit choice, and your iPhone journal stays private.', title: 'AI assistant', note: 'the access you grant', status: 'Scoped access', caption: 'You pick what crosses. Tap a thread.', crossing: ['recovery', 'stress', 'energy'], choose: true }
 };
-let destinationMotionTimer;
+const sceneRoot = $('#privacy-scene');
+const chips = $$('#visual-chips button');
+const caption = $('#payload-caption');
+const tags = {};
+for (const strand of strands) {
+  const color = 'rgb(' + strand.rgb + ')';
+  chips.find(chip => chip.dataset.strand === strand.id).style.setProperty('--strand', color);
+  if (strand.id === 'journal') continue;
+  const tag = document.createElement('span');
+  tag.textContent = strand.label;
+  tag.style.setProperty('--strand', color);
+  tags[strand.id] = tag;
+  $('#scene-tags').append(tag);
+}
+const scene = createPrivacyScene({
+  view: $('#scene-view'), canvas: $('#scene-canvas'), phoneLabel: $('#scene-phone-label'),
+  destinationLabel: $('#scene-destination-label'), tags, reducedMotion
+});
+const chosen = Object.fromEntries(Object.entries(destinations).map(([key, { crossing }]) => [key, new Set(crossing)]));
+let captionTimer;
+function showDestination(key) {
+  const destination = destinations[key];
+  clearTimeout(captionTimer);
+  sceneRoot.dataset.kind = key;
+  sceneRoot.setAttribute('aria-label', destination.heading);
+  $('#visual-status').textContent = destination.status;
+  $('#node-destination-title').textContent = destination.title;
+  $('#node-destination-note').textContent = destination.note;
+  $('#explanation-title').textContent = destination.heading;
+  $('#explanation-copy').textContent = destination.explanation;
+  caption.textContent = destination.caption;
+  for (const chip of chips) {
+    const journal = chip.dataset.strand === 'journal';
+    chip.setAttribute('aria-pressed', chosen[key].has(chip.dataset.strand));
+    chip.disabled = !journal && !destination.choose;
+  }
+  scene.show(key, chosen[key]);
+}
 for (const button of $$('[data-destination]')) {
   button.addEventListener('click', () => {
     for (const other of $$('[data-destination]')) other.setAttribute('aria-pressed', other === button);
-    button.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
-    const key = button.dataset.destination;
-    const destination = destinations[key];
-    const receiver = $('.receiver');
-    const visual = $('.destination-visual');
-    visual.dataset.kind = key;
-    receiver.dataset.kind = key;
-    receiver.querySelector('use').setAttribute('href', '#' + destination.icon);
-    $('#receiver-label').textContent = destination.label;
-    $('#receiver-note').textContent = destination.note;
-    $('#visual-kicker').textContent = destination.kicker;
-    $('#visual-status').textContent = destination.status;
-    $('#visual-scope').textContent = destination.scope;
-    const chips = $('#visual-chips');
-    chips.replaceChildren(...destination.chips.map((label, index) => {
-      const chip = document.createElement('span');
-      chip.textContent = label;
-      if (index === 0) chip.dataset.active = 'true';
-      return chip;
-    }));
-    $('#explanation h4').textContent = destination.heading;
-    $('#explanation p').textContent = destination.explanation;
+    button.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest', inline: 'nearest' });
+    showDestination(button.dataset.destination);
     animateIn($('#explanation'));
-    animateIn(receiver);
-    animateIn(visual);
-    visual.classList.remove('is-switching');
-    void visual.offsetWidth;
-    visual.classList.add('is-switching');
-    clearTimeout(destinationMotionTimer);
-    destinationMotionTimer = setTimeout(() => visual.classList.remove('is-switching'), 760);
-    if (!reducedMotion.matches) {
-      $('.packet-field').animate([{ opacity: .35, transform: 'scaleX(.72)' }, { opacity: 1, transform: 'scaleX(1)' }],
-        { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
-    }
   });
 }
+for (const chip of chips) {
+  chip.addEventListener('click', () => {
+    const key = sceneRoot.dataset.kind;
+    const strand = chip.dataset.strand;
+    if (strand === 'journal') {
+      scene.refuse();
+      caption.textContent = 'The journal has no switch. It stays on your iPhone.';
+      clearTimeout(captionTimer);
+      captionTimer = setTimeout(() => { caption.textContent = destinations[key].caption; }, 3200);
+      return;
+    }
+    if (chosen[key].has(strand)) chosen[key].delete(strand);
+    else chosen[key].add(strand);
+    showDestination(key);
+  });
+}
+showDestination('phone');
 
 // Draw the supporting line art once, outside the critical path for the hero.
-function strands() {
+function lineArt() {
   const contours = $('#contours');
-  const connections = $('#connections');
   const tide = $('#tide');
   for (let i = 0; i < 45; i++) {
     const t = i / 44;
@@ -288,15 +310,12 @@ function strands() {
     ellipse.setAttribute('transform', 'rotate(' + (16 + t * 74) + ')');
     ellipse.setAttribute('opacity', .94 - .83 * t);
     contours.append(ellipse);
-    const y = (t - .5) * 50;
-    const high = 130 * Math.sin(t * 5.5);
-    if (connections) draw(connections, 'M0 ' + (48 + y) + ' C112 ' + (48 - high) + ',236 ' + (48 + high) + ',400 ' + (48 - y), .38);
     const peak = 225 * Math.sin(t * 4.8);
     draw(tide, 'M-5 ' + (52 + 330 * t) + ' C175 ' + (170 - peak) + ',220 ' + (277 + peak) + ',535 211 S1140 ' +
       (280 - peak * 1.7) + ',1445 ' + (354 - 320 * t), .55);
   }
 }
-requestAnimationFrame(strands);
+requestAnimationFrame(lineArt);
 
 const menu = $('#menu-toggle');
 function menuState(open) {
