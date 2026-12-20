@@ -22,6 +22,8 @@
 	<string>group.$(BUNDLE_ID)</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Pulsewire reads the Health metrics you select to calculate sleep, recovery, strain, stress and energy. Optional sharing is separately controlled and sends only the data you approve to a destination you choose.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Pulsewire never writes health data to Apple Health. It only reads the Health metrics you choose to calculate your wellness report.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>
