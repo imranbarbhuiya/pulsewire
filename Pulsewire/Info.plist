@@ -21,9 +21,7 @@
 	<key>PulsewireGroup</key>
 	<string>group.$(BUNDLE_ID)</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Pulsewire reads the metrics you enable to estimate sleep, recovery, strain, stress and energy, sync to your webhook and, if enabled, update your Slack status.</string>
-	<key>NSHealthUpdateUsageDescription</key>
-	<string>Pulsewire does not add or change Health data. It only reads the metrics you enable.</string>
+	<string>Pulsewire reads the Health metrics you select to calculate sleep, recovery, strain, stress and energy. Optional sharing is separately controlled and sends only the data you approve to a destination you choose.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>

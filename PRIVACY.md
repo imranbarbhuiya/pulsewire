@@ -16,9 +16,11 @@ Settings store preferences, the webhook address and approval, and the last statu
 
 ## Optional sharing
 
+External sharing is off by default and starts only after you choose a destination and approve its scope. At your direction, Pulsewire sends only the fields you select directly from this iPhone to that destination. The Pulsewire developer does not receive or keep a central copy of these transfers. Slack, webhook operators and assistant providers may process or retain what they receive under their own policies.
+
 Widget & Watch sends today’s sleep, recovery, strain and refresh time to a shared widget file and your paired Watch. These can appear on the Lock Screen. Turn sharing off to clear the summary on the next widget refresh and Watch connection.
 
-The only health information Pulsewire shares with Slack is your estimated stress and energy. With automatic updates enabled, Pulsewire checks your current status to preserve manual updates. It sends status text, a color emoji and an expiration time. It never sends raw readings to Slack. Anyone who can see your Slack status may see these estimates. Disable updates and save in Settings. Remove an existing status in Slack and revoke the token there if needed.
+At your direction, Pulsewire sends only your estimated stress and energy to the Slack workspace you connect. With automatic updates enabled, Pulsewire checks your current status to preserve manual updates. It sends status text, a color emoji and an expiration time. It never sends raw readings to Slack or sends them to the Pulsewire developer. Anyone who can see your Slack status may see these estimates. Disable updates and save in Settings. Remove an existing status in Slack and revoke the token there if needed.
 
 A custom webhook receives data only after you approve its HTTPS address and selected Health metrics in Settings → Custom Webhook. This is separate from granting Apple Health access. The first upload can include up to 30 days of heart rate, steps, exercise minutes and active energy, and up to 90 days of other selected metrics. Changing destinations or reconnecting can resend this history.
 
