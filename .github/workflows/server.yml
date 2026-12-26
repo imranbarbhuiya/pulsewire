@@ -2,8 +2,16 @@ name: Receiver and MCP tests
 
 on:
   push:
+    paths: &receiver
+      - server/**
+      - .github/workflows/server.yml
   pull_request:
+    paths: *receiver
   workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
