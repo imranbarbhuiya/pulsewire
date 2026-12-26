@@ -2,8 +2,22 @@ name: Build and test
 
 on:
   push:
+    # PRIVACY.md ships in the app, so keep testing it even though the website uses it too.
+    paths-ignore: &non-app
+      - server/**
+      - website/**
+      - docs/**
+      - README.md
+      - CONTRIBUTING.md
+      - .github/workflows/server.yml
+      - .github/workflows/website.yml
   pull_request:
+    paths-ignore: *non-app
   workflow_dispatch:
+
+concurrency:
+  group: app-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
