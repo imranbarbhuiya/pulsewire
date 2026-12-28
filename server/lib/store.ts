@@ -82,6 +82,11 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS samples_history ON samples (timestamp_ms, id, type) WHERE deleted = 0`,
   `CREATE INDEX IF NOT EXISTS samples_latest ON samples (type, timestamp_ms DESC, id DESC) WHERE deleted = 0`,
   `CREATE INDEX IF NOT EXISTS samples_changes ON samples (revision, id, type)`,
+  // Empty until the first status read counts the samples. Uploads keep it current from then on.
+  `CREATE TABLE IF NOT EXISTS sample_total (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    live INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -251,12 +256,6 @@ export class Store {
       const object = statement.match(/CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i)?.[1];
       if (object && existing.has(object)) continue;
       this.sql.exec(statement);
-    }
-    if (!existing.has('sample_total')) {
-      this.sql.transaction(() => {
-        this.sql.exec('CREATE TABLE sample_total (id INTEGER PRIMARY KEY CHECK (id = 1), live INTEGER NOT NULL)');
-        this.sql.exec('INSERT INTO sample_total(id, live) SELECT 1, COUNT(*) FROM samples WHERE deleted = 0');
-      });
     }
     const columns = this.sql.exec('PRAGMA table_info(subscriptions)').map(row => row['name']);
     if (!columns.includes('event_name')) {
@@ -564,10 +563,16 @@ export class Store {
     };
   }
 
+  private sampleCount() {
+    const stored = this.sql.exec('SELECT live FROM sample_total WHERE id = 1')[0]
+      ?? this.sql.exec('INSERT INTO sample_total(id, live) SELECT 1, COUNT(*) FROM samples WHERE deleted = 0 RETURNING live')[0];
+    return Number(stored?.['live'] ?? 0);
+  }
+
   async status(now = new Date()) {
     const latestBatch = this.sql.exec('SELECT received_at, sync_timestamp FROM batches ORDER BY received_at_ms DESC LIMIT 1')[0];
     const latestEnabled = this.sql.exec('SELECT enabled_metrics FROM batches WHERE enabled_metrics IS NOT NULL ORDER BY received_at_ms DESC LIMIT 1')[0];
-    const sampleCount = Number(this.sql.exec('SELECT live FROM sample_total WHERE id = 1')[0]?.['live'] ?? 0);
+    const sampleCount = this.sampleCount();
     const pendingDeliveries = Number(this.sql.exec('SELECT COUNT(*) AS c FROM deliveries WHERE completed = 0 AND attempts < 8')[0]?.['c'] ?? 0);
     const failedDeliveries = Number(this.sql.exec('SELECT COUNT(*) AS c FROM deliveries WHERE completed = 0 AND attempts >= 8')[0]?.['c'] ?? 0);
 

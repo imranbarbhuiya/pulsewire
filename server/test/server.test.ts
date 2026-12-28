@@ -93,7 +93,7 @@ async function rpcBody(response: Response) {
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
   key = undefined;
-  db.exec('DELETE FROM approval_code; DELETE FROM spent_refresh; DELETE FROM assistant_cursors; DELETE FROM assistant_grants; DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; UPDATE sample_total SET live = 0; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0; UPDATE event_activity SET last_event_at_ms = NULL, last_failure_at_ms = NULL;');
+  db.exec('DELETE FROM approval_code; DELETE FROM spent_refresh; DELETE FROM assistant_cursors; DELETE FROM assistant_grants; DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM sample_total; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0; UPDATE event_activity SET last_event_at_ms = NULL, last_failure_at_ms = NULL;');
 });
 after(async () => { await Promise.all(tasks); db.close(); });
 
@@ -147,6 +147,7 @@ test('the stored sample count follows inserts, repeats, deletions, tombstones an
   const first = body();
   const item = first.samples[0]!;
   await ingest(first);
+  assert.equal(await count(), 1);
   await ingest(body('Heart Rate'));
   await ingest({ ...first, samples: [{ ...item, value: 5 }] });
   assert.equal(await count(), 2);
