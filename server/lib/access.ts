@@ -17,10 +17,10 @@ function decodePermissions(value: unknown) {
 export class AccessStore {
   constructor(private readonly sql: SqlDriver) {}
 
-  init() {
+  init(existing: ReadonlySet<string>) {
     this.sql.transaction(() => {
       const ensure = (name: string, statement: string) => {
-        if (!this.sql.exec('SELECT 1 FROM sqlite_master WHERE name = ? LIMIT 1', name).length) this.sql.exec(statement);
+        if (!existing.has(name)) this.sql.exec(statement);
       };
       ensure('assistant_grants', `CREATE TABLE assistant_grants (
         id TEXT PRIMARY KEY, client_id TEXT NOT NULL, kind TEXT NOT NULL, resource TEXT NOT NULL,
@@ -41,12 +41,15 @@ export class AccessStore {
       ensure('approval_code', `CREATE TABLE approval_code (
         slot INTEGER PRIMARY KEY CHECK (slot = 1), hash TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
       )`);
+      let unscoped = false;
       for (const table of ['oauth_codes', 'oauth_tokens', 'subscriptions']) {
         if (!this.sql.exec('PRAGMA table_info(' + table + ')').some(c => c.name === 'grant_id')) {
           this.sql.exec('ALTER TABLE ' + table + ' ADD COLUMN grant_id TEXT');
+          unscoped = true;
         }
         ensure(table + '_grant', 'CREATE INDEX ' + table + '_grant ON ' + table + '(grant_id)');
       }
+      if (!unscoped) return;
       // Older credentials and callbacks predate consent. Never infer a grant from their existence.
       this.sql.exec('DELETE FROM oauth_tokens WHERE grant_id IS NULL');
       this.sql.exec('DELETE FROM oauth_codes WHERE grant_id IS NULL');

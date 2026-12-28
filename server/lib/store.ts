@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AccessStore } from './access.js';
 import { dayMs, summaryMetrics, type Grant, type Selection } from './permissions.js';
 import {
-  estimates, sample, metric, timestamp, eventName, type EventName,
+  estimates, sample, metric, metrics, timestamp, eventName, type EventName,
   type ChangesQuery, type DailySummaryQuery, type HealthNotesQuery,
   type HistoryQuery, type LogHealthNoteInput, type Payload, type WellnessTrendsQuery
 } from './contracts.js';
@@ -245,10 +245,18 @@ export class Store {
   }
 
   init() {
+    // Runs on every cold start, and each lookup by name would scan the whole catalog.
+    const existing = new Set(this.sql.exec('SELECT name FROM sqlite_master').map(row => String(row['name'])));
     for (const statement of SCHEMA_STATEMENTS) {
       const object = statement.match(/CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i)?.[1];
-      if (object && this.sql.exec('SELECT 1 FROM sqlite_master WHERE name = ? LIMIT 1', object).length) continue;
+      if (object && existing.has(object)) continue;
       this.sql.exec(statement);
+    }
+    if (!existing.has('sample_total')) {
+      this.sql.transaction(() => {
+        this.sql.exec('CREATE TABLE sample_total (id INTEGER PRIMARY KEY CHECK (id = 1), live INTEGER NOT NULL)');
+        this.sql.exec('INSERT INTO sample_total(id, live) SELECT 1, COUNT(*) FROM samples WHERE deleted = 0');
+      });
     }
     const columns = this.sql.exec('PRAGMA table_info(subscriptions)').map(row => row['name']);
     if (!columns.includes('event_name')) {
@@ -265,7 +273,7 @@ export class Store {
     if (!this.sql.exec('PRAGMA table_info(context_notes)').some(row => row.name === 'author')) {
       this.sql.exec('ALTER TABLE context_notes ADD COLUMN author TEXT');
     }
-    this.access.init();
+    this.access.init(existing);
   }
 
   async ingest(id: string, digest: string, body: Payload, grokEnabled: boolean, eventsEnabled = true) {
@@ -323,12 +331,18 @@ export class Store {
         newRevision = Number(insertedEvent[0]!['sequence']);
       }
 
+      const isDeleted = (type: string, sampleId: string) => {
+        const row = this.sql.exec('SELECT deleted FROM samples WHERE type = ? AND id = ?', type, sampleId)[0];
+        return row && Number(row['deleted']) === 1;
+      };
+      let liveChange = 0;
       const seenSamples = new Set<string>();
       for (const item of body.samples) {
         if (!item.id) throw new Error('Health samples require IDs');
         const key = `${item.type}:${item.id}`;
         if (seenSamples.has(key)) throw new Error('Duplicate sample in batch');
         seenSamples.add(key);
+        if (isDeleted(item.type, item.id) === undefined) liveChange += 1;
         this.sql.exec(
           `INSERT INTO samples(type, id, timestamp_ms, data, deleted, revision, end_ms)
            VALUES (?, ?, ?, ?, 0, ?, ?)
@@ -352,6 +366,7 @@ export class Store {
         const key = `${item.type}:${item.id}`;
         if (seenDeletions.has(key)) throw new Error('Duplicate deletion in batch');
         seenDeletions.add(key);
+        if (isDeleted(item.type, item.id) === false) liveChange -= 1;
         this.sql.exec(
           `INSERT INTO samples(type, id, timestamp_ms, data, deleted, revision)
            VALUES (?, ?, NULL, NULL, 1, ?)
@@ -365,6 +380,8 @@ export class Store {
           newRevision
         );
       }
+
+      if (liveChange !== 0) this.sql.exec('UPDATE sample_total SET live = live + ? WHERE id = 1', liveChange);
 
       if (newRevision > 0) {
         if (grokEnabled) {
@@ -398,16 +415,16 @@ export class Store {
   }
 
   async latest(types: string[], window?: Window) {
-    const filterSql = types.length ? `AND type IN (${placeholders(types.length)})` : '';
-    const rows = this.sql.exec(
-      `SELECT data FROM (
-         SELECT data, ROW_NUMBER() OVER (PARTITION BY type ORDER BY timestamp_ms DESC, id DESC) AS rn
-         FROM samples
-         WHERE deleted = 0 ${filterSql} ${window ? `AND timestamp_ms >= ? AND ${sampleEnd} <= ?` : ''}
-       ) WHERE rn = 1`,
-      ...types, ...(window ? [window.start, window.end] : [])
-    );
-    return rows.map(row => sample.parse(JSON.parse(String(row['data']))));
+    // One index lookup per type. A window function over all types reads every stored sample.
+    return [...(types.length ? types : metrics)].sort().flatMap(type => {
+      const row = this.sql.exec(
+        `SELECT data FROM samples WHERE deleted = 0 AND type = ?
+         ${window ? `AND timestamp_ms >= ? AND ${sampleEnd} <= ?` : ''}
+         ORDER BY timestamp_ms DESC, id DESC LIMIT 1`,
+        type, ...(window ? [window.start, window.end] : [])
+      )[0];
+      return row ? [sample.parse(JSON.parse(String(row['data'])))] : [];
+    });
   }
 
   async estimates(now = new Date()) {
@@ -460,6 +477,16 @@ export class Store {
     return { samples, nextCursor };
   }
 
+  /**
+   * Type filter for reads in revision order. Common types walk the revision index (the unary plus keeps SQLite off
+   * the type index), or every call would read and sort all their samples. Rare types are cheaper to read and sort.
+   */
+  private typeFilter(types: string[]) {
+    const list = placeholders(types.length);
+    const rare = this.sql.exec(`SELECT 1 FROM samples WHERE type IN (${list}) LIMIT 500`, ...types).length < 500;
+    return `${rare ? '' : '+'}type IN (${list})`;
+  }
+
   async changes(input: Omit<ChangesQuery, 'headOnly'> & { headOnly?: boolean }, window?: Window) {
     const position = z.object({ revision: z.string().regex(/^\d+$/), id: z.uuid(), type: metric });
     if (input.headOnly) {
@@ -470,7 +497,7 @@ export class Store {
         params.push(window.start, window.end);
       }
       if (input.metrics.length) {
-        clauses.push(`type IN (${placeholders(input.metrics.length)})`);
+        clauses.push(this.typeFilter(input.metrics));
         params.push(...input.metrics);
       }
       const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -505,7 +532,7 @@ export class Store {
       params.push(Number(cursor.revision), cursor.id, cursor.type);
     }
     if (input.metrics.length) {
-      clauses.push(`type IN (${placeholders(input.metrics.length)})`);
+      clauses.push(this.typeFilter(input.metrics));
       params.push(...input.metrics);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -540,7 +567,7 @@ export class Store {
   async status(now = new Date()) {
     const latestBatch = this.sql.exec('SELECT received_at, sync_timestamp FROM batches ORDER BY received_at_ms DESC LIMIT 1')[0];
     const latestEnabled = this.sql.exec('SELECT enabled_metrics FROM batches WHERE enabled_metrics IS NOT NULL ORDER BY received_at_ms DESC LIMIT 1')[0];
-    const sampleCount = Number(this.sql.exec('SELECT COUNT(*) AS c FROM samples WHERE deleted = 0')[0]?.['c'] ?? 0);
+    const sampleCount = Number(this.sql.exec('SELECT live FROM sample_total WHERE id = 1')[0]?.['live'] ?? 0);
     const pendingDeliveries = Number(this.sql.exec('SELECT COUNT(*) AS c FROM deliveries WHERE completed = 0 AND attempts < 8')[0]?.['c'] ?? 0);
     const failedDeliveries = Number(this.sql.exec('SELECT COUNT(*) AS c FROM deliveries WHERE completed = 0 AND attempts >= 8')[0]?.['c'] ?? 0);
 
@@ -821,10 +848,14 @@ export class Store {
     this.sql.transaction(() => {
       const nowMs = Date.now();
       const cutoffMs = nowMs - 7 * 86_400_000;
-      this.sql.exec('DELETE FROM deliveries WHERE event_id IN (SELECT id FROM events WHERE created_at_ms <= ?)', cutoffMs);
-      this.sql.exec('DELETE FROM events WHERE created_at_ms <= ?', cutoffMs);
-      this.sql.exec('DELETE FROM subscriptions WHERE expires_at_ms <= ?', nowMs);
-      this.sql.exec("DELETE FROM deliveries WHERE target <> 'grok' AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = target)");
+      // Events are stored in time order, so stop at the first one to keep instead of scanning them all.
+      const keep = this.sql.exec('SELECT sequence FROM events WHERE created_at_ms > ? ORDER BY sequence LIMIT 1', cutoffMs)[0];
+      const before = keep ? Number(keep['sequence']) : Number.MAX_SAFE_INTEGER;
+      this.sql.exec('DELETE FROM deliveries WHERE event_id IN (SELECT id FROM events WHERE sequence < ?)', before);
+      this.sql.exec('DELETE FROM events WHERE sequence < ?', before);
+      if (this.sql.exec('DELETE FROM subscriptions WHERE expires_at_ms <= ? RETURNING id', nowMs).length) {
+        this.sql.exec("DELETE FROM deliveries WHERE target <> 'grok' AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE id = target)");
+      }
       this.access.cleanup(nowMs);
     });
   }
@@ -905,6 +936,7 @@ export class Store {
       this.sql.exec('DELETE FROM deliveries');
       this.sql.exec('DELETE FROM events');
       this.sql.exec('DELETE FROM samples');
+      this.sql.exec('UPDATE sample_total SET live = 0 WHERE id = 1');
       this.sql.exec('DELETE FROM assistant_cursors');
       this.sql.exec('DELETE FROM batches');
       this.sql.exec('UPDATE delivery_gate SET next_grok_at_ms = 0 WHERE id = 1');
@@ -936,15 +968,16 @@ export class Store {
     }
 
     // Even a receiver with no uploads should retire expired codes, tokens and cursors.
-    const cleanup = this.sql.exec(`SELECT MIN(deadline) AS deadline FROM (
-      SELECT MIN(created_at_ms) + ? AS deadline FROM events
-      UNION ALL SELECT MIN(expires_at_ms) FROM subscriptions
-      UNION ALL SELECT MIN(expires_at_ms) FROM approval_code
-      UNION ALL SELECT MIN(expires_at_ms) FROM oauth_codes
-      UNION ALL SELECT MIN(expires_at_ms) FROM assistant_grants WHERE expires_at_ms < ?
-      UNION ALL SELECT MIN(refresh_expires_at_ms) FROM oauth_tokens WHERE refresh_expires_at_ms > 0
-    )`, 7 * dayMs, Number.MAX_SAFE_INTEGER)[0]?.deadline;
-    if (cleanup != null) candidates.push(Math.min(nowMs + 30 * dayMs, Number(cleanup)));
+    // Separate queries: Durable Objects allow at most five terms in a compound SELECT.
+    const deadlines = [
+      this.sql.exec('SELECT created_at_ms + ? AS deadline FROM events ORDER BY sequence LIMIT 1', 7 * dayMs),
+      this.sql.exec('SELECT MIN(expires_at_ms) AS deadline FROM subscriptions'),
+      this.sql.exec('SELECT MIN(expires_at_ms) AS deadline FROM approval_code'),
+      this.sql.exec('SELECT MIN(expires_at_ms) AS deadline FROM oauth_codes'),
+      this.sql.exec('SELECT MIN(expires_at_ms) AS deadline FROM assistant_grants WHERE expires_at_ms < ?', Number.MAX_SAFE_INTEGER),
+      this.sql.exec('SELECT MIN(refresh_expires_at_ms) AS deadline FROM oauth_tokens WHERE refresh_expires_at_ms > 0')
+    ].flatMap(rows => rows[0]?.['deadline'] == null ? [] : [Number(rows[0]['deadline'])]);
+    if (deadlines.length) candidates.push(Math.min(nowMs + 30 * dayMs, ...deadlines));
 
     if (!candidates.length) return null;
     return Math.max(nowMs + 1000, Math.min(...candidates));
@@ -967,11 +1000,15 @@ export class Store {
       (Math.floor(now / dayMs) - selection.summaryDays + 1) * dayMs) : Date.parse(input.from);
     const end = selection ? Math.min((Math.floor(Date.parse(input.to) / dayMs) + 1) * dayMs - 1, now) : Date.parse(input.to);
     const sampleRows = permitted ? this.sql.exec(
-      `SELECT data FROM samples WHERE deleted = 0 AND timestamp_ms <= ?
-       AND type IN (${placeholders(permitted.length)})
-       AND ((type = 'Sleep Analysis' AND ${sampleEnd} > ? AND ${sampleEnd} <= ?)
-         OR (timestamp_ms >= ? AND ${sampleEnd} <= ?))
-       ORDER BY timestamp_ms, id`, end, ...permitted, start, now, start, end
+      // Sleep that began before the range still counts. Every other type is bounded by the range on both sides.
+      `SELECT data FROM (
+         SELECT data, timestamp_ms, id FROM samples WHERE deleted = 0 AND type IN (${placeholders(permitted.length)})
+           AND timestamp_ms BETWEEN ? AND ? AND ${sampleEnd} <= ?
+         UNION
+         SELECT data, timestamp_ms, id FROM samples WHERE deleted = 0 AND type = 'Sleep Analysis' AND ?
+           AND timestamp_ms <= ? AND ${sampleEnd} > ? AND ${sampleEnd} <= ?
+       ) ORDER BY timestamp_ms, id`,
+      ...permitted, start, end, end, permitted.some(type => type === 'Sleep Analysis') ? 1 : 0, end, start, now
     ) : this.sql.exec(
       'SELECT data FROM samples WHERE deleted = 0 AND timestamp_ms BETWEEN ? AND ? ORDER BY timestamp_ms, id', start, end
     );

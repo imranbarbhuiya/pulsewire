@@ -10,6 +10,8 @@ import { Store, type SqlDriver } from '../lib/store.js';
 const db = new DatabaseSync(':memory:');
 const driver: SqlDriver = {
   exec(sql, ...params) {
+    // Durable Objects reject compound SELECTs with more than five terms; plain SQLite allows 500.
+    assert.ok(sql.split(/\bUNION\b/i).length <= 5, 'Too many terms in compound SELECT');
     const stmt = db.prepare(sql);
     if (/^\s*(SELECT|WITH|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
       return stmt.all(...(params as SQLInputValue[])) as Record<string, unknown>[];
@@ -91,7 +93,7 @@ async function rpcBody(response: Response) {
 beforeEach(async () => {
   await Promise.all(tasks.splice(0));
   key = undefined;
-  db.exec('DELETE FROM approval_code; DELETE FROM spent_refresh; DELETE FROM assistant_cursors; DELETE FROM assistant_grants; DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0; UPDATE event_activity SET last_event_at_ms = NULL, last_failure_at_ms = NULL;');
+  db.exec('DELETE FROM approval_code; DELETE FROM spent_refresh; DELETE FROM assistant_cursors; DELETE FROM assistant_grants; DELETE FROM deliveries; DELETE FROM events; DELETE FROM subscriptions; DELETE FROM samples; UPDATE sample_total SET live = 0; DELETE FROM batches; DELETE FROM context_notes; DELETE FROM oauth_codes; DELETE FROM oauth_tokens; DELETE FROM oauth_clients; UPDATE delivery_gate SET next_grok_at_ms = 0; UPDATE event_activity SET last_event_at_ms = NULL, last_failure_at_ms = NULL;');
 });
 after(async () => { await Promise.all(tasks); db.close(); });
 
@@ -134,6 +136,64 @@ test('deletions remove stored data and tombstones block delayed resurrection', a
   assert.deepEqual(await store.latest([]), []);
   const records = driver.exec('SELECT data FROM samples');
   assert.equal(records[0]?.['data'], null);
+});
+
+test('the stored sample count follows inserts, repeats, deletions, tombstones and erasure', async () => {
+  const count = async () => {
+    const { sampleCount } = await store.status();
+    assert.equal(sampleCount, driver.exec('SELECT COUNT(*) AS c FROM samples WHERE deleted = 0')[0]?.['c']);
+    return sampleCount;
+  };
+  const first = body();
+  const item = first.samples[0]!;
+  await ingest(first);
+  await ingest(body('Heart Rate'));
+  await ingest({ ...first, samples: [{ ...item, value: 5 }] });
+  assert.equal(await count(), 2);
+  const deletion = { ...first, samples: [], deletedSamples: [{ id: item.id!, type: item.type }, { id: randomUUID(), type: item.type }] };
+  await ingest(deletion);
+  await ingest(deletion);
+  await ingest(first);
+  assert.equal(await count(), 1);
+  // A receiver from before the counter existed starts from its real count.
+  db.exec('DROP TABLE sample_total');
+  store.init();
+  store.init();
+  assert.equal(await count(), 1);
+  store.eraseHistory();
+  assert.equal(await count(), 0);
+});
+
+test('changes for common and rare metrics return every row once in revision order', async () => {
+  const many = () => payload.parse({ ...body(), samples: Array.from({ length: 300 }, () => body('Heart Rate').samples[0]) });
+  await ingest(many());
+  await ingest(body('VO2 Max'));
+  await ingest(many());
+  for (const [types, total] of [[['Heart Rate'], 600], [['VO2 Max'], 1], [['Heart Rate', 'VO2 Max'], 601], [[], 601]] as const) {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let more = true; more;) {
+      const page = await store.changes({ metrics: [...types], limit: 250, cursor });
+      seen.push(...page.samples.map(item => item.id!));
+      cursor = page.cursor ?? undefined;
+      more = page.hasMore;
+    }
+    assert.equal(seen.length, total);
+    assert.equal(new Set(seen).size, total);
+    const head = await store.changes({ metrics: [...types], limit: 1, headOnly: true });
+    assert.equal(head.cursor, cursor);
+  }
+});
+
+test('the next wake-up covers each kind of expiring record', async () => {
+  assert.equal(store.nextWakeupMs(true), null);
+  const now = Date.now();
+  await ingest(body(), randomUUID(), false);
+  const created = Number(driver.exec('SELECT created_at_ms FROM events')[0]?.['created_at_ms']);
+  assert.equal(store.nextWakeupMs(true, now), created + 7 * 86_400_000);
+  db.prepare("INSERT INTO oauth_codes(code_hash, client_id, redirect_uri, code_challenge, expires_at_ms) VALUES ('h', 'c', 'r', 'x', ?)")
+    .run(now + 60_000);
+  assert.equal(store.nextWakeupMs(true, now), now + 60_000);
 });
 
 test('history pagination handles equal timestamps without missing types or IDs', async () => {
